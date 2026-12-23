@@ -192,3 +192,17 @@ class TestPytestEnvironment:
             )
             assert result.returncode == ExitCodeValues.OK, result.stdout + result.stderr
             assert result.stderr.count("Warning: Invalid environment variable format: INVALID_NO_EQUALS") == 1
+
+    @rtest.mark.cases("workers", ["1", "2"])
+    def test_launch_failure_is_reported(self, workers: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            (tmp_path / "test_ok.py").write_text("def test_ok(): pass\n")
+            missing_python = str(tmp_path / "missing-python")
+            script = (
+                "import sys; from rtest._rtest import main_cli_with_args; "
+                f"sys.executable = {missing_python!r}; main_cli_with_args(['-n', {workers!r}])"
+            )
+            result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=tmp_path)
+            assert result.returncode == ExitCodeValues.TESTS_FAILED, result.stdout + result.stderr
+            assert "Failed to execute" in result.stderr
