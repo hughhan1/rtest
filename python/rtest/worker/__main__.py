@@ -33,13 +33,13 @@ def main() -> int:
         "--python-classes",
         nargs="+",
         default=["Test*"],
-        help="Glob patterns for test class names using fnmatch syntax (default: Test*)",
+        help="Prefixes or fnmatch globs for test class names (default: Test*)",
     )
     parser.add_argument(
         "--python-functions",
         nargs="+",
         default=["test*"],
-        help="Glob patterns for test function/method names using fnmatch syntax (default: test*)",
+        help="Prefixes or fnmatch globs for test function/method names (default: test*)",
     )
     parser.add_argument(
         "files",
