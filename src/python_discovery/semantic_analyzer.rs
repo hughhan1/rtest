@@ -2,8 +2,8 @@
 
 use ruff_python_ast::{
     helpers::{map_callable, map_subscript},
-    name::UnqualifiedName,
-    Expr, ModModule, Stmt, StmtAnnAssign, StmtClassDef,
+    name::{Name, UnqualifiedName},
+    Expr, ModModule, Stmt, StmtAnnAssign, StmtClassDef, StmtFunctionDef,
 };
 use ruff_python_parser::parse_module;
 use ruff_python_stdlib::sys::is_known_standard_library;
@@ -19,10 +19,7 @@ use crate::python_discovery::{
         MethodCasesInfo,
     },
     constant_resolver::ConstantResolver,
-    discovery::{
-        class_has_init, collect_test_methods, require_pytest_collection, TestDiscoveryConfig,
-        TestInfo,
-    },
+    discovery::{collect_test_methods, require_pytest_collection, TestDiscoveryConfig, TestInfo},
     module_resolver::ModuleResolver,
 };
 
@@ -47,15 +44,29 @@ pub(crate) struct TestMethodInfo {
     pub(crate) method_specs: MethodCasesInfo,
 }
 
+/// What a name in a class body is bound to
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Member {
+    Function,
+    /// Not a test under any name, such as `None`, a fixture or a property
+    Other,
+    /// A method or property that a subclass has to replace
+    Abstract,
+}
+
 /// Test class information including methods
 #[derive(Debug, Clone)]
 struct TestClassInfo {
     start: TextSize,
-    has_init: bool,
+    /// Whether the class itself makes `abc.ABCMeta` its metaclass
+    is_abc: bool,
+    /// Value of `__test__`, with which a class and its subclasses can opt out of collection
+    test_flag: Option<bool>,
     test_methods: Vec<TestMethodInfo>,
-    /// Test names bound to something that is not a test, which hides an inherited test
-    hidden_tests: Vec<String>,
-    base_classes: Vec<ResolvedBaseClass>,
+    /// What the last binding of each name in the class body is
+    members: HashMap<Name, Member>,
+    /// None for a base that is not a plain name, such as a call
+    base_classes: Vec<Option<ResolvedBaseClass>>,
     /// Class-level decorator specs
     class_specs: MethodCasesInfo,
 }
@@ -65,12 +76,20 @@ impl TestClassInfo {
     fn alias(start: TextSize, target: ResolvedBaseClass) -> Self {
         Self {
             start,
-            has_init: false,
+            is_abc: false,
+            test_flag: None,
             test_methods: vec![],
-            hidden_tests: vec![],
-            base_classes: vec![target],
+            members: HashMap::new(),
+            base_classes: vec![Some(target)],
             class_specs: Ok(vec![]),
         }
+    }
+
+    /// The constructor for which pytest refuses to collect a class.
+    fn constructor(&self) -> Option<&'static str> {
+        ["__init__", "__new__"]
+            .into_iter()
+            .find(|name| self.members.contains_key(*name))
     }
 }
 
@@ -79,6 +98,8 @@ impl TestClassInfo {
 struct Ancestors {
     classes: Vec<Rc<TestClassInfo>>,
     is_unittest: bool,
+    /// Whether some base could not be found
+    has_unknown: bool,
 }
 
 /// Enhanced test discovery with semantic analysis
@@ -141,7 +162,9 @@ impl<'a> SemanticTestDiscovery<'a> {
         // Collect module-level test functions
         for stmt in &ast_module.body {
             if let Stmt::FunctionDef(func) = stmt {
-                if self.config.is_test_function(func.name.as_str()) {
+                if self.config.is_test_function(func.name.as_str())
+                    && function_member(func) == Member::Function
+                {
                     let cases_expansion =
                         parse_decorators_for_cases(&func.decorator_list, &resolver, None);
                     all_tests.push(TestInfo {
@@ -179,26 +202,47 @@ impl<'a> SemanticTestDiscovery<'a> {
         // Subclasses follow their bases, so walking backwards finds the helper classes that test classes
         // inherit from. Others are skipped, because resolving their decorators could load more modules.
         let mut local_bases = HashSet::new();
+        let mut defined = HashSet::new();
+        let mut test_flags = HashMap::new();
         for stmt in module.body.iter().rev() {
+            match stmt {
+                Stmt::Delete(delete) => {
+                    let names = delete.targets.iter().filter_map(Expr::as_name_expr);
+                    defined.extend(names.map(|name| name.id.as_str()));
+                }
+                Stmt::Assign(assign) => {
+                    if let [Expr::Attribute(target)] = assign.targets.as_slice() {
+                        if let (Expr::Name(class), "__test__") = (&*target.value, &*target.attr) {
+                            test_flags
+                                .entry(class.id.as_str())
+                                .or_insert(can_be_true(&assign.value));
+                        }
+                    }
+                }
+                _ => {}
+            }
             let Some(name) = bound_class_name(stmt) else {
                 continue;
             };
-            let test_class = stmt
-                .as_class_def_stmt()
-                .filter(|class| self.config.is_test_class(&class.name));
+            // Only the last definition of a name is left when pytest looks at the module.
+            let test_class = stmt.as_class_def_stmt().filter(|class| {
+                self.config.is_test_class(&class.name) && defined.insert(class.name.as_str())
+            });
             if test_class.is_none() && !local_bases.contains(name) {
                 continue;
             }
             for base in test_class.iter().flat_map(|class| class.bases()) {
                 resolver.imported_class(map_subscript(base))?;
             }
-            let Some(info) = self.class_info(stmt, module_path, resolver) else {
+            let Some(mut info) = self.class_info(stmt, module_path, resolver) else {
                 continue;
             };
+            info.test_flag = test_flags.remove(name).or(info.test_flag);
             let info = Rc::new(info);
             local_bases.extend(
                 info.base_classes
                     .iter()
+                    .flatten()
                     .filter(|base| base.local_to.is_some())
                     .map(|base| base.class_name.clone()),
             );
@@ -231,56 +275,34 @@ impl<'a> SemanticTestDiscovery<'a> {
             }
             _ => return None,
         };
-        let hidden_tests = self.hidden_tests(class_def);
+        let is_from_abc = |expr, name| {
+            resolver.imported_class(expr).is_ok_and(|class| {
+                class.is_some_and(|(module, class)| module == ["abc"] && class == name)
+            })
+        };
+        let (test_flag, members) = class_members(class_def);
         let mut test_methods = collect_test_methods(class_def, self.config, resolver);
-        test_methods.retain(|method| !hidden_tests.contains(&method.name));
+        test_methods.retain(|method| members.get(method.name.as_str()) != Some(&Member::Other));
         Some(TestClassInfo {
             start: class_def.start(),
-            has_init: class_has_init(class_def),
+            is_abc: class_def
+                .bases()
+                .iter()
+                .any(|base| is_from_abc(base, "ABC"))
+                || class_def
+                    .keywords()
+                    .iter()
+                    .any(|keyword| is_from_abc(&keyword.value, "ABCMeta")),
+            test_flag,
             test_methods,
-            hidden_tests,
+            members,
             class_specs: parse_decorators_to_specs(
                 &class_def.decorator_list,
                 resolver,
                 Some(class_def.name.as_str()),
             ),
-            base_classes: class_def.bases().iter().filter_map(resolve).collect(),
+            base_classes: class_def.bases().iter().map(resolve).collect(),
         })
-    }
-
-    /// The test names whose last binding in the class body is not a test, such as `test_name = None` or a
-    /// fixture.
-    fn hidden_tests(&self, class_def: &StmtClassDef) -> Vec<String> {
-        let mut is_test = HashMap::new();
-        for stmt in &class_def.body {
-            let (targets, value) = match stmt {
-                Stmt::FunctionDef(func) => {
-                    let mut decorators = func.decorator_list.iter();
-                    let hides = decorators.any(|decorator| hides_test(&decorator.expression));
-                    is_test.insert(func.name.as_str(), !hides);
-                    continue;
-                }
-                Stmt::ClassDef(class) => {
-                    is_test.insert(class.name.as_str(), false);
-                    continue;
-                }
-                Stmt::Assign(assign) => (assign.targets.as_slice(), &assign.value),
-                Stmt::AnnAssign(StmtAnnAssign {
-                    target,
-                    value: Some(value),
-                    ..
-                }) => (std::slice::from_ref(target.as_ref()), value),
-                _ => continue,
-            };
-            for name in targets.iter().filter_map(Expr::as_name_expr) {
-                is_test.insert(name.id.as_str(), could_be_function(value));
-            }
-        }
-        is_test
-            .into_iter()
-            .filter(|(name, is_test)| !is_test && self.config.is_test_function(name))
-            .map(|(name, _)| name.to_string())
-            .collect()
     }
 
     /// Collect all tests from a class, including inherited ones
@@ -293,15 +315,35 @@ impl<'a> SemanticTestDiscovery<'a> {
 
         let ancestors = self.collect_ancestors(info, &mut Vec::new())?;
         let classes = std::iter::once(info).chain(ancestors.classes.iter().map(Rc::as_ref));
-        // unittest calls the constructor itself, so pytest collects those classes anyway.
-        if !ancestors.is_unittest && classes.clone().any(|class| class.has_init) {
+        // An inherited `__init_subclass__` may set `__test__`, so then only pytest knows its value.
+        let set_by_base = ancestors
+            .classes
+            .iter()
+            .any(|class| class.members.contains_key("__init_subclass__"));
+        let test_flag = if set_by_base {
+            info.test_flag
+        } else {
+            classes.clone().find_map(|class| class.test_flag)
+        };
+        if test_flag == Some(false) || !ancestors.has_unknown && is_abstract(classes.clone()) {
+            return Ok(vec![]);
+        }
+        // unittest calls the constructor itself, so pytest collects those classes anyway. A base that is not
+        // known may be one, if the class itself has no constructor.
+        let constructor = if ancestors.is_unittest {
+            None
+        } else if ancestors.has_unknown {
+            info.constructor()
+        } else {
+            classes.clone().find_map(TestClassInfo::constructor)
+        };
+        if let Some(constructor) = constructor {
             // Add warning about skipped class
             let warning = CollectionWarning {
                 file_path: self.path.to_string_lossy().into_owned(),
                 line: class_def.range().start().to_u32() as usize + 1, // Convert 0-based to 1-based
                 message: format!(
-                    "cannot collect test class '{}' because it has a __init__ constructor",
-                    class_name
+                    "cannot collect test class '{class_name}' because it has a {constructor} constructor"
                 ),
                 cannot_expand_nodeid: None,
             };
@@ -321,7 +363,11 @@ impl<'a> SemanticTestDiscovery<'a> {
         let mut names = HashSet::new();
         let mut methods = Vec::new();
         for class in classes {
-            names.extend(class.hidden_tests.iter().map(String::as_str));
+            let hidden = class
+                .members
+                .iter()
+                .filter(|(_, member)| **member == Member::Other);
+            names.extend(hidden.map(|(name, _)| name.as_str()));
             for method in class.test_methods.iter().rev() {
                 if names.insert(method.name.as_str()) {
                     methods.push(method.clone());
@@ -356,7 +402,7 @@ impl<'a> SemanticTestDiscovery<'a> {
     ) -> CollectionResult<Ancestors> {
         match self.resolve_ancestors(info, path) {
             // The constructor excludes the class anyway, so problems with its bases do not matter.
-            Err(_) if info.has_init => Ok(Ancestors::default()),
+            Err(_) if info.constructor().is_some() => Ok(Ancestors::default()),
             ancestors => ancestors,
         }
     }
@@ -368,10 +414,16 @@ impl<'a> SemanticTestDiscovery<'a> {
     ) -> CollectionResult<Ancestors> {
         let mut ancestors = Ancestors::default();
         for base in &info.base_classes {
+            let Some(base) = base else {
+                ancestors.has_unknown = true;
+                continue;
+            };
             let Some(base_info) = self.load_base_class(base)? else {
                 // Classes outside the project are not read, so unittest's and those built on it
                 // (Django, Twisted) are recognized by name.
-                ancestors.is_unittest |= base.class_name.ends_with("TestCase");
+                let is_unittest = base.class_name.ends_with("TestCase");
+                ancestors.is_unittest |= is_unittest;
+                ancestors.has_unknown |= !(is_unittest || self.is_builtin_or_stdlib_class(base));
                 continue;
             };
             if path.iter().any(|class| Rc::ptr_eq(class, &base_info)) {
@@ -386,6 +438,7 @@ impl<'a> SemanticTestDiscovery<'a> {
             let inherited = inherited?;
 
             ancestors.is_unittest |= inherited.is_unittest;
+            ancestors.has_unknown |= inherited.has_unknown;
             // Approximates Python's C3 order: a shared ancestor moves behind the last base that inherits
             // from it, so that an override in any branch wins.
             let classes: Vec<_> = std::iter::once(base_info)
@@ -397,6 +450,13 @@ impl<'a> SemanticTestDiscovery<'a> {
             ancestors.classes.extend(classes);
         }
         Ok(ancestors)
+    }
+
+    fn is_builtin_or_stdlib_class(&self, base: &ResolvedBaseClass) -> bool {
+        match base.local_to {
+            Some(_) => base.class_name == "object",
+            None => self.is_stdlib_module_to_skip(&base.module_path),
+        }
     }
 
     fn load_base_class(
@@ -540,27 +600,102 @@ fn bound_class_name(stmt: &Stmt) -> Option<&str> {
     }
 }
 
-/// Whether a value assigned in a class body can be a test function. If it can, an inherited test of that
-/// name stays in place.
-fn could_be_function(value: &Expr) -> bool {
+/// The value of `__test__`, and what each name in the class body is bound to in the end.
+fn class_members(class_def: &StmtClassDef) -> (Option<bool>, HashMap<Name, Member>) {
+    let mut test_flag = None;
+    let mut members = HashMap::new();
+    for stmt in &class_def.body {
+        let (targets, value) = match stmt {
+            Stmt::FunctionDef(func) => {
+                members.insert(func.name.id.clone(), function_member(func));
+                continue;
+            }
+            Stmt::ClassDef(class) => {
+                members.insert(class.name.id.clone(), Member::Other);
+                continue;
+            }
+            Stmt::Assign(assign) => (assign.targets.as_slice(), &assign.value),
+            Stmt::AnnAssign(StmtAnnAssign {
+                target,
+                value: Some(value),
+                ..
+            }) => (std::slice::from_ref(target.as_ref()), value),
+            _ => continue,
+        };
+        for name in targets.iter().filter_map(Expr::as_name_expr) {
+            if name.id == "__test__" {
+                test_flag = Some(can_be_true(value));
+            }
+            members.insert(name.id.clone(), assigned_member(value));
+        }
+    }
+    if class_def.decorator_list.iter().any(|decorator| {
+        UnqualifiedName::from_expr(map_callable(&decorator.expression))
+            .is_some_and(|name| name.segments().last() == Some(&"dataclass"))
+    }) {
+        members.insert(Name::new_static("__init__"), Member::Function);
+    }
+    (test_flag, members)
+}
+
+/// Whether a value of `__test__` lets pytest collect the class. If it is not known here, pytest decides.
+fn can_be_true(value: &Expr) -> bool {
+    value
+        .as_boolean_literal_expr()
+        .is_none_or(|flag| flag.value)
+}
+
+/// Whether a class, given with its bases in resolution order, leaves an abstract method open.
+fn is_abstract<'a>(mut classes: impl Iterator<Item = &'a TestClassInfo> + Clone) -> bool {
+    let mut members = HashMap::new();
+    for (name, member) in classes.clone().flat_map(|class| &class.members) {
+        members.entry(name).or_insert(member);
+    }
+    classes.any(|class| class.is_abc) && members.values().any(|member| **member == Member::Abstract)
+}
+
+/// What a value assigned in a class body is. If it can be a function, an inherited test of that name stays.
+fn assigned_member(value: &Expr) -> Member {
     match value {
-        Expr::Name(name) => name.id != "NotImplemented",
-        Expr::Call(_) => !hides_test(value),
-        Expr::Attribute(_)
+        Expr::Name(name) if name.id == "NotImplemented" => Member::Other,
+        // A bare marker, such as `test_name = pytest.mark.skip(reason="...")`, is not a function.
+        Expr::Call(call)
+            if call.arguments.args.is_empty()
+                && UnqualifiedName::from_expr(&call.func)
+                    .is_some_and(|name| matches!(name.segments(), [.., "mark", _])) =>
+        {
+            Member::Other
+        }
+        Expr::Call(_) => decorated_member(value),
+        Expr::Name(_)
+        | Expr::Attribute(_)
         | Expr::BoolOp(_)
         | Expr::If(_)
         | Expr::Lambda(_)
-        | Expr::Subscript(_) => true,
-        _ => false,
+        | Expr::Subscript(_) => Member::Function,
+        _ => Member::Other,
     }
 }
 
-/// Whether a decorator, or a call to it, produces a fixture or property, which pytest does not run as a test.
-fn hides_test(decorator: &Expr) -> bool {
-    UnqualifiedName::from_expr(map_callable(decorator)).is_some_and(|name| match name.segments() {
+/// What a function is after its decorators. The largest value counts, as in an abstract property.
+fn function_member(func: &StmtFunctionDef) -> Member {
+    func.decorator_list
+        .iter()
+        .map(|decorator| decorated_member(&decorator.expression))
+        .max()
+        .unwrap_or(Member::Function)
+}
+
+/// What a decorator, or a call to it, produces.
+fn decorated_member(decorator: &Expr) -> Member {
+    let name = UnqualifiedName::from_expr(map_callable(decorator));
+    match name.as_ref().map_or(&[][..], UnqualifiedName::segments) {
         // Any name can be a marker, as in `@pytest.mark.property`.
-        [.., "mark", _] => false,
-        [.., "fixture" | "property" | "cached_property" | "setter" | "getter" | "deleter"] => true,
-        _ => false,
-    })
+        [.., "mark", _] => Member::Function,
+        [.., "fixture" | "property" | "cached_property" | "setter" | "getter" | "deleter"] => {
+            Member::Other
+        }
+        [.., "abstractmethod"] => Member::Abstract,
+        _ => Member::Function,
+    }
 }

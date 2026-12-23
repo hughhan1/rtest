@@ -329,6 +329,69 @@ class TestInheritedCollection(unittest.TestCase):
             ],
         )
 
+    def test_abstract_classes_are_left_out(self) -> None:
+        """A class with open abstract methods is not collected, unless an unknown base may implement them."""
+        files = {
+            "test_abstract.py": """
+                import abc
+
+                class Contract(abc.ABC):
+                    @property
+                    @abc.abstractmethod
+                    def subject(self): ...
+
+                    def test_contract(self):
+                        assert self.subject
+
+                class TestAbstract(Contract): pass
+
+                class TestAbstractMeta(metaclass=abc.ABCMeta):
+                    @abc.abstractmethod
+                    def subject(self): ...
+
+                    def test_open(self): pass
+
+                class TestConcrete(Contract):
+                    subject = 1
+
+                def make_base():
+                    return type("Base", (), {"subject": 1})
+
+                class TestUnknownBase(make_base(), Contract): pass
+
+                class TestWithoutMetaclass:
+                    @abc.abstractmethod
+                    def subject(self): ...
+
+                    def test_runs(self): pass
+            """,
+        }
+
+        self.assert_collected(
+            files,
+            [
+                "test_abstract.py::TestConcrete::test_contract",
+                "test_abstract.py::TestUnknownBase::test_contract",
+                "test_abstract.py::TestWithoutMetaclass::test_runs",
+            ],
+        )
+
+    def test_constructor_next_to_an_unknown_base_keeps_the_tests(self) -> None:
+        """The unknown base may be a unittest class, for which a constructor is allowed."""
+        files = {
+            "test_client.py": """
+                from not_installed import WebTest
+
+                class ClientMixin:
+                    def __init__(self, *args): super().__init__(*args)
+
+                class TestPages(ClientMixin, WebTest):
+                    def test_home(self): pass
+            """,
+        }
+
+        self.assert_collected(files, ["test_client.py::TestPages::test_home"])
+
     def test_unittest_rules_apply_to_every_test_case_class(self) -> None:
         """unittest sorts tests by name and calls the constructor itself, also for classes built on TestCase."""
         files = {
