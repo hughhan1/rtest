@@ -107,11 +107,12 @@ class TestNativeRunnerEndToEnd:
             assert "1 worker error" in result.stdout
 
 
-class TestPytestEnvironment:
-    """Environment options reach both sequential and parallel pytest processes."""
+class TestEnvironmentOption:
+    """Environment options reach the processes of both runners, sequential and parallel."""
 
+    @rtest.mark.cases("runner", ["native", "pytest"])
     @rtest.mark.cases("workers", [1, 2])
-    def test_environment_values_and_invalid_option_warning(self, workers: int) -> None:
+    def test_environment_values_and_invalid_option_warning(self, workers: int, runner: str) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir)
             (tmp_path / "test_env.py").write_text(
@@ -125,7 +126,7 @@ class TestPytestEnvironment:
                     "-m",
                     "rtest",
                     "--runner",
-                    "pytest",
+                    runner,
                     "-n",
                     str(workers),
                     "--env",
