@@ -50,6 +50,9 @@ def test_hybrid_collection_matches_pytest() -> None:
             class TestClass:
                 @pytest.mark.parametrize("y", ["a", "b"])
                 def test_combined(self, x, y): pass
+                def testMethodCamelCase(self, x): pass
+                def helper_method(self): pass
+            def testCamelCase(): pass
             def helper(): return 1
             @pytest.mark.parametrize("value", [helper(), helper()], ids=["one", "two"])
             def test_explicit_ids(value): pass
