@@ -97,20 +97,6 @@ enum ParamIdStyle {
     RuntimeValue,
 }
 
-/// Parse decorators and return the cases expansion result.
-///
-/// The resolver supplies literal values for constant references such as `Color.RED`.
-pub fn parse_decorators_for_cases(
-    decorators: &[Decorator],
-    resolver: &ConstantResolver,
-    enclosing_class: Option<&str>,
-) -> CasesExpansion {
-    match parse_decorators_to_specs(decorators, resolver, enclosing_class) {
-        Ok(specs) => expand_cases(specs.iter()),
-        Err(reason) => CasesExpansion::CannotExpand(reason),
-    }
-}
-
 /// Parse decorators into specs without expanding.
 ///
 /// This is useful for caching method-level specs separately from class-level specs,

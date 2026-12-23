@@ -58,8 +58,7 @@ rtest/
 │   ├── collection/             # Test collection (Session, Module, Class, Function)
 │   │   └── nodes.rs            # Core collector implementations
 │   ├── python_discovery/       # AST parsing for test discovery
-│   │   ├── discovery.rs        # Test discovery logic
-│   │   └── visitor.rs          # AST visitor for test functions
+│   │   └── discovery.rs        # Test discovery logic
 │   ├── runner.rs               # Parallel pytest execution
 │   └── native_runner.rs        # Native runner (no pytest dependency)
 ├── python/rtest/               # Python package
