@@ -1,6 +1,6 @@
 //! Semantic analysis for test discovery with import resolution.
 
-use ruff_python_ast::{Expr, ModModule, Stmt, StmtClassDef};
+use ruff_python_ast::{helpers::map_subscript, Expr, ModModule, Stmt, StmtClassDef};
 use ruff_python_parser::parse_module;
 use ruff_python_stdlib::sys::is_known_standard_library;
 use ruff_text_size::Ranged;
@@ -19,17 +19,8 @@ use crate::python_discovery::{
         class_has_init, collect_test_methods, require_pytest_collection, TestDiscoveryConfig,
         TestInfo,
     },
-    module_resolver::{resolve_relative_import, ModuleResolver},
+    module_resolver::ModuleResolver,
 };
-
-/// Information about an import
-#[derive(Debug, Clone)]
-struct ImportInfo {
-    module_path: Vec<String>,
-    imported_name: Option<String>,
-    /// The level of relative import (0 for absolute, 1 for '.', 2 for '..', etc.)
-    relative_level: usize,
-}
 
 /// Resolved base class information
 #[derive(Debug, Clone)]
@@ -60,6 +51,18 @@ struct TestClassInfo {
     base_classes: Vec<ResolvedBaseClass>,
     /// Class-level decorator specs
     class_specs: MethodCasesInfo,
+}
+
+impl TestClassInfo {
+    /// Another name for a class, which inherits the same tests as an empty subclass.
+    fn alias(target: ResolvedBaseClass) -> Self {
+        Self {
+            has_init: false,
+            test_methods: vec![],
+            base_classes: vec![target],
+            class_specs: Ok(vec![]),
+        }
+    }
 }
 
 /// Enhanced test discovery with semantic analysis
@@ -113,13 +116,10 @@ impl SemanticTestDiscovery {
             path,
         );
 
-        // First pass: collect imports
-        let imports = self.collect_imports(&ast_module);
+        // First pass: collect test classes
+        let classes = self.collect_test_classes(&ast_module, &module_path, &resolver)?;
 
-        // Second pass: collect test classes
-        let classes = self.collect_test_classes(&ast_module, &module_path, &imports, &resolver)?;
-
-        // Third pass: resolve inheritance and collect all tests
+        // Second pass: resolve inheritance and collect all tests
         let mut all_tests = Vec::new();
 
         // Collect module-level test functions
@@ -152,63 +152,11 @@ impl SemanticTestDiscovery {
         Ok((all_tests, std::mem::take(&mut self.warnings)))
     }
 
-    /// Collect imports from the module.
-    fn collect_imports(&self, module: &ModModule) -> HashMap<String, ImportInfo> {
-        let mut imports = HashMap::new();
-
-        for stmt in &module.body {
-            match stmt {
-                Stmt::ImportFrom(import_from) => {
-                    let level = import_from.level as usize;
-
-                    // Get module path, handling both absolute and relative imports
-                    let module_path: Vec<String> = import_from
-                        .module
-                        .as_ref()
-                        .map_or_else(Vec::new, |name| name.split('.').map(String::from).collect());
-
-                    for alias in &import_from.names {
-                        let imported_name = alias.name.to_string();
-                        let local_name = alias.asname.as_ref().unwrap_or(&alias.name).to_string();
-
-                        imports.insert(
-                            local_name,
-                            ImportInfo {
-                                module_path: module_path.clone(),
-                                imported_name: Some(imported_name),
-                                relative_level: level,
-                            },
-                        );
-                    }
-                }
-                Stmt::Import(import) => {
-                    for alias in &import.names {
-                        let parts: Vec<String> = alias.name.split('.').map(String::from).collect();
-                        let local_name = alias.asname.as_ref().unwrap_or(&alias.name).to_string();
-
-                        imports.insert(
-                            local_name,
-                            ImportInfo {
-                                module_path: parts,
-                                imported_name: None,
-                                relative_level: 0,
-                            },
-                        );
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        imports
-    }
-
     /// Collect test classes in the current module
     fn collect_test_classes<'a>(
         &mut self,
         module: &'a ModModule,
         module_path: &[String],
-        imports: &HashMap<String, ImportInfo>,
         resolver: &ConstantResolver,
     ) -> CollectionResult<Vec<(&'a StmtClassDef, Rc<TestClassInfo>)>> {
         let mut classes = Vec::new();
@@ -217,8 +165,10 @@ impl SemanticTestDiscovery {
                 let class_name = class_def.name.as_str();
 
                 if self.config.is_test_class(class_name) {
-                    let info =
-                        Rc::new(self.class_info(class_def, module_path, imports, resolver)?);
+                    for base in class_def.bases() {
+                        resolver.imported_class(map_subscript(base))?;
+                    }
+                    let info = Rc::new(self.class_info(class_def, module_path, resolver));
                     self.class_cache.insert(
                         (module_path.to_vec(), class_name.to_string()),
                         Rc::clone(&info),
@@ -235,10 +185,9 @@ impl SemanticTestDiscovery {
         &self,
         class_def: &StmtClassDef,
         module_path: &[String],
-        imports: &HashMap<String, ImportInfo>,
         resolver: &ConstantResolver,
-    ) -> CollectionResult<TestClassInfo> {
-        Ok(TestClassInfo {
+    ) -> TestClassInfo {
+        TestClassInfo {
             has_init: class_has_init(class_def),
             test_methods: collect_test_methods(class_def, &self.config, resolver),
             class_specs: parse_decorators_to_specs(
@@ -249,12 +198,9 @@ impl SemanticTestDiscovery {
             base_classes: class_def
                 .bases()
                 .iter()
-                .filter_map(|base| {
-                    self.resolve_base_class(base, module_path, imports)
-                        .transpose()
-                })
-                .collect::<CollectionResult<_>>()?,
-        })
+                .filter_map(|base| Self::resolve_base_class(base, module_path, resolver))
+                .collect(),
+        }
     }
 
     /// Collect all tests from a class, including inherited ones
@@ -395,7 +341,16 @@ impl SemanticTestDiscovery {
                     &parsed_module.path,
                 );
                 self.runtime_parameters |= external_resolver.has_runtime_parameters();
-                let imports = self.collect_imports(&parsed_module.module);
+
+                for (name, (target_path, class_name)) in external_resolver.imported_members() {
+                    let alias = TestClassInfo::alias(ResolvedBaseClass {
+                        module_path: target_path,
+                        class_name,
+                        is_local: false,
+                    });
+                    self.class_cache
+                        .insert((module_path.to_vec(), name), Rc::new(alias));
+                }
 
                 // Extract test class information without storing the module
                 for stmt in &parsed_module.module.body {
@@ -404,8 +359,7 @@ impl SemanticTestDiscovery {
 
                         // Always collect class info for external modules, even if they don't match test patterns
                         // They might be used as base classes
-                        let info =
-                            self.class_info(class_def, module_path, &imports, &external_resolver)?;
+                        let info = self.class_info(class_def, module_path, &external_resolver);
 
                         self.class_cache.insert(
                             (module_path.to_vec(), class_name.to_string()),
@@ -416,6 +370,16 @@ impl SemanticTestDiscovery {
             }
             // External or unresolvable modules are marked as attempted below.
             Err(CollectionError::ImportError(_)) => {}
+            // Python can still import a module in another encoding, so its subclasses keep their own tests.
+            Err(CollectionError::IoError(error)) => self.warnings.push(CollectionWarning {
+                file_path: self.current_file_path.clone(),
+                line: 1,
+                message: format!(
+                    "cannot collect tests inherited from module '{}': {error}",
+                    module_path.join(".")
+                ),
+                cannot_expand_nodeid: None,
+            }),
             Err(e) => return Err(e),
         }
 
@@ -427,71 +391,26 @@ impl SemanticTestDiscovery {
 
     /// Resolve a base class expression to module path and class name
     fn resolve_base_class(
-        &self,
         base_expr: &Expr,
         current_module_path: &[String],
-        imports: &HashMap<String, ImportInfo>,
-    ) -> CollectionResult<Option<ResolvedBaseClass>> {
-        let (import_info, class_name) = match base_expr {
-            Expr::Name(name_expr) => {
-                let name = name_expr.id.as_str();
-                let Some(import_info) = imports.get(name) else {
-                    return Ok(Some(ResolvedBaseClass {
-                        module_path: current_module_path.to_vec(),
-                        class_name: name.to_string(),
-                        is_local: true,
-                    }));
-                };
-                let Some(class_name) = &import_info.imported_name else {
-                    return Ok(None);
-                };
-                (import_info, class_name.clone())
-            }
-            Expr::Attribute(attr_expr) => {
-                let Expr::Name(module_name) = &*attr_expr.value else {
-                    return Ok(None);
-                };
-                let Some(import_info) = imports.get(module_name.id.as_str()) else {
-                    return Ok(None);
-                };
-                (import_info, attr_expr.attr.to_string())
-            }
-            Expr::Subscript(subscript_expr) => {
-                return self.resolve_base_class(
-                    &subscript_expr.value,
-                    current_module_path,
-                    imports,
-                );
-            }
-            _ => return Ok(None),
+        resolver: &ConstantResolver,
+    ) -> Option<ResolvedBaseClass> {
+        let base = map_subscript(base_expr);
+        if let Some((module_path, class_name)) = resolver.imported_class(base).ok()? {
+            return Some(ResolvedBaseClass {
+                module_path,
+                class_name,
+                is_local: false,
+            });
+        }
+        let Expr::Name(name) = base else {
+            return None;
         };
-
-        Ok(Some(ResolvedBaseClass {
-            module_path: Self::resolve_relative_module_path(
-                current_module_path,
-                import_info.relative_level,
-                &import_info.module_path,
-            )?,
-            class_name,
-            is_local: false,
-        }))
-    }
-
-    /// Helper to resolve relative imports to absolute module paths
-    fn resolve_relative_module_path(
-        current_module_path: &[String],
-        relative_level: usize,
-        module_parts: &[String],
-    ) -> CollectionResult<Vec<String>> {
-        resolve_relative_import(current_module_path, relative_level, module_parts).ok_or_else(
-            || {
-                CollectionError::ImportError(format!(
-                    "Attempted relative import beyond top-level package (level {} from depth {})",
-                    relative_level,
-                    current_module_path.len()
-                ))
-            },
-        )
+        Some(ResolvedBaseClass {
+            module_path: current_module_path.to_vec(),
+            class_name: name.id.to_string(),
+            is_local: true,
+        })
     }
 
     /// Check if a module should be skipped for inheritance analysis.
