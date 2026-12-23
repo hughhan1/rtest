@@ -86,7 +86,16 @@ pub fn discover_tests_with_inheritance(
     config: &TestDiscoveryConfig,
     root_path: &Path,
 ) -> CollectionResult<(Vec<TestInfo>, Vec<CollectionWarning>)> {
-    DiscoveryCache::default().discover_tests(path, source, config, root_path)
+    let module = DiscoveryCache::default().discover_tests(path, source, config, root_path)?;
+    Ok((module.tests, module.warnings))
+}
+
+/// What discovery finds in one module
+pub(crate) struct DiscoveredModule {
+    pub(crate) tests: Vec<TestInfo>,
+    pub(crate) warnings: Vec<CollectionWarning>,
+    /// Whether the module can skip itself while it is imported
+    pub(crate) can_skip: bool,
 }
 
 /// Cache only within a collection run so later runs observe changed conftests.
@@ -102,21 +111,23 @@ impl DiscoveryCache {
         source: &str,
         config: &TestDiscoveryConfig,
         root_path: &Path,
-    ) -> CollectionResult<(Vec<TestInfo>, Vec<CollectionWarning>)> {
+    ) -> CollectionResult<DiscoveredModule> {
         let discovery = SemanticTestDiscovery::new(config, path, ModuleResolver::new(root_path));
-        let (mut tests, warnings) =
-            discovery.discover_tests(source, &path_to_module_path(path, root_path))?;
+        let mut module = discovery.discover_tests(source, &path_to_module_path(path, root_path))?;
         for directory in path
             .ancestors()
             .skip(1)
             .take_while(|directory| directory.starts_with(root_path))
         {
             if self.requires_runtime(directory)? {
-                require_pytest_collection(&mut tests, "runtime parametrization in conftest.py");
+                require_pytest_collection(
+                    &mut module.tests,
+                    "runtime parametrization in conftest.py",
+                );
                 break;
             }
         }
-        Ok((tests, warnings))
+        Ok(module)
     }
 
     fn requires_runtime(&mut self, directory: &Path) -> CollectionResult<bool> {
