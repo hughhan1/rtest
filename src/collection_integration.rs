@@ -1,22 +1,14 @@
 //! Integration between Rust collection and pytest execution.
 
-use crate::collection::error::{CollectionError, CollectionWarning};
-use crate::collection::nodes::Session;
-use crate::collection::types::CollectionNode;
-use crate::python_discovery::DiscoveryCache;
+use crate::collection::error::CollectionError;
+use crate::collection::nodes::{Collection, Session};
+use crate::config::PytestConfig;
 #[cfg(feature = "extension-module")]
 use std::io::{self, Write};
-use std::path::PathBuf;
-
-/// Holds errors and warnings encountered during collection
-#[derive(Debug)]
-pub struct CollectionErrors {
-    pub errors: Vec<(String, CollectionError)>,
-    pub warnings: Vec<CollectionWarning>,
-}
+use std::path::{Path, PathBuf};
 
 #[cfg(feature = "extension-module")]
-impl CollectionErrors {
+impl Collection {
     pub(crate) fn write_cannot_expand_report(&self, writer: &mut dyn Write) -> io::Result<()> {
         self.warnings
             .iter()
@@ -26,75 +18,29 @@ impl CollectionErrors {
     }
 }
 
-/// Run the Rust-based collection and return test node IDs
+/// Collect the tests below `rootpath`, or only those in `args` when given. Fails with the first of these
+/// paths that does not exist.
 pub fn collect_tests_rust(
-    rootpath: PathBuf,
+    rootpath: &Path,
+    config: &PytestConfig,
     args: &[String],
-) -> Result<(Vec<String>, CollectionErrors), CollectionError> {
-    let session = Session::new(rootpath, args);
-    let mut collection_errors = CollectionErrors {
-        errors: Vec::new(),
-        warnings: Vec::new(),
-    };
-
-    let collectors = session.perform_collect(args)?;
-    let mut test_nodes = Vec::new();
-    let mut discovery = DiscoveryCache::default();
-    for collector in collectors {
-        collect_items_recursive(
-            &session,
-            collector,
-            &mut test_nodes,
-            &mut collection_errors,
-            &mut discovery,
-        );
-    }
-    Ok((test_nodes, collection_errors))
-}
-
-/// Recursively collect all test items
-fn collect_items_recursive(
-    session: &Session,
-    node: CollectionNode,
-    test_nodes: &mut Vec<String>,
-    collection_errors: &mut CollectionErrors,
-    discovery: &mut DiscoveryCache,
-) {
-    match node {
-        CollectionNode::Test(nodeid) => test_nodes.push(nodeid),
-        CollectionNode::Branch(collector) => match collector.collect(session, discovery) {
-            Ok((children, warnings)) => {
-                collection_errors.warnings.extend(warnings);
-                for child in children {
-                    collect_items_recursive(
-                        session,
-                        child,
-                        test_nodes,
-                        collection_errors,
-                        discovery,
-                    );
-                }
-            }
-            Err(error) => collection_errors
-                .errors
-                .push((collector.nodeid(session), error)),
-        },
-    }
+) -> Result<Collection, PathBuf> {
+    Session::new(rootpath, config).collect(args)
 }
 
 /// Display collection results in a format similar to pytest
-pub fn display_collection_results(test_nodes: &[String], errors: &CollectionErrors) {
+pub fn display_collection_results(collection: &Collection) {
     // ANSI color codes
     const RED: &str = "\x1b[31m";
     const BOLD_RED: &str = "\x1b[1;31m";
     const YELLOW: &str = "\x1b[33m";
     const RESET: &str = "\x1b[0m";
 
-    if !errors.errors.is_empty() {
+    if !collection.errors.is_empty() {
         println!(
             "===================================== ERRORS ======================================"
         );
-        for (nodeid, error) in &errors.errors {
+        for (nodeid, error) in &collection.errors {
             println!("{BOLD_RED}_ ERROR collecting {nodeid} _{RESET}");
             match error {
                 CollectionError::ParseError(msg) => {
@@ -106,23 +52,17 @@ pub fn display_collection_results(test_nodes: &[String], errors: &CollectionErro
                 CollectionError::IoError(e) => {
                     println!("{RED}E   IO Error: {e}{RESET}");
                 }
-                CollectionError::FileNotFound(path) => {
-                    println!(
-                        "{RED}E   file or directory not found: {}{RESET}",
-                        path.display()
-                    );
-                }
             }
         }
         println!(
             "!!!!!!!!!!!!!!!!!!!!! Warning: {} errors during collection !!!!!!!!!!!!!!!!!!!!!",
-            errors.errors.len()
+            collection.errors.len()
         );
     }
 
-    let item_count = test_nodes.len();
-    let error_count = errors.errors.len();
-    let warning_count = errors.warnings.len();
+    let item_count = collection.test_nodes.len();
+    let error_count = collection.errors.len();
+    let warning_count = collection.warnings.len();
 
     if item_count == 0 && error_count == 0 {
         println!("No tests collected.");
@@ -144,21 +84,21 @@ pub fn display_collection_results(test_nodes: &[String], errors: &CollectionErro
 
         println!("{}", summary_parts.join(" / "));
 
-        if !test_nodes.is_empty() {
+        if !collection.test_nodes.is_empty() {
             println!();
-            for node in test_nodes {
+            for node in &collection.test_nodes {
                 println!("  {node}");
             }
         }
     }
 
     // Display warnings after the test list
-    if !errors.warnings.is_empty() {
+    if !collection.warnings.is_empty() {
         println!();
         println!(
             "=============================== warnings summary ==============================="
         );
-        for warning in &errors.warnings {
+        for warning in &collection.warnings {
             println!("{YELLOW}{warning}{RESET}");
         }
         println!("-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html");
