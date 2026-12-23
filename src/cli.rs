@@ -13,6 +13,8 @@ pub mod exit_codes {
     pub const TESTS_FAILED: i32 = 1;
     /// File or directory not found.
     pub const USAGE_ERROR: i32 = 4;
+    /// pytest found no tests to run.
+    pub const NO_TESTS_COLLECTED: i32 = 5;
 }
 
 /// Test runner backend to use.

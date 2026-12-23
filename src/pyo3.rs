@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use crate::cli::{exit_codes, Args, Runner};
 use crate::collection::nodes::Collection;
 use crate::config::{read_pytest_config, PytestConfig};
-use crate::runner::PytestRunner;
+use crate::runner::{combine_exit_codes, PytestRunner};
 use crate::scheduler::DistributionMode;
 use crate::{
     collect_tests_rust, determine_worker_count, display_collection_results, execute_native,
@@ -60,13 +60,13 @@ fn run_tests(py: Python, pytest_args: Option<Vec<String>>) -> i32 {
         config.pattern_args.clone(),
         vec![],
     );
-    let test_nodes =
-        match collect_and_display(&rootpath, &config, &filtered_args, &mut std::io::sink()) {
-            ControlFlow::Continue(collection) => collection.test_nodes,
-            ControlFlow::Break(code) => return code,
-        };
+    let tests = match collect_and_display(&rootpath, &config, &filtered_args, &mut std::io::sink())
+    {
+        ControlFlow::Continue(collection) => collection.into_pytest_args(),
+        ControlFlow::Break(code) => return code,
+    };
 
-    runner.execute_tests(&rootpath, &test_nodes, &filtered_args)
+    runner.execute_tests(&rootpath, &tests, &filtered_args)
 }
 
 fn collect_and_display(
@@ -156,14 +156,14 @@ fn main_cli_with_args(py: Python, argv: Vec<String>) {
         }
         Runner::Pytest => {
             let runner = PytestRunner::new(python_executable, pytest_config.pattern_args, env_vars);
-            let tests = collection.test_nodes;
+            let tests = collection.into_pytest_args();
             if worker_count == NonZeroUsize::MIN || args.dist == DistributionMode::No {
-                subproject::group_tests_by_subproject(&rootpath, tests)
-                    .iter()
-                    .map(|(directory, tests)| runner.execute_tests(directory, tests, &[]))
-                    .filter(|code| *code != 0)
-                    .last()
-                    .unwrap_or(0)
+                let groups = subproject::group_tests_by_subproject(&rootpath, tests);
+                combine_exit_codes(
+                    groups
+                        .iter()
+                        .map(|(directory, tests)| runner.execute_tests(directory, tests, &[])),
+                )
             } else {
                 runner.execute_tests_parallel(&rootpath, tests, worker_count, args.dist)
             }

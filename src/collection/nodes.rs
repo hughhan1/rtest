@@ -5,8 +5,9 @@ use crate::config::PytestConfig;
 use crate::python_discovery::{
     format_cannot_expand_warning,
     pattern::{expand_glob, NamePattern},
-    CasesExpansion, DiscoveryCache,
+    CasesExpansion, DiscoveredModule, DiscoveryCache,
 };
+use crate::subproject::split_test_node;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -17,9 +18,28 @@ pub struct Collection {
     pub test_nodes: Vec<String>,
     /// Test modules in collection order, including those without statically visible tests.
     pub modules: Vec<PathBuf>,
+    /// Node IDs of the modules that can skip themselves while they are imported
+    pub(crate) skippable_modules: HashSet<String>,
     /// Node IDs of the modules or directories that failed, with the reason
     pub errors: Vec<(String, CollectionError)>,
     pub warnings: Vec<CollectionWarning>,
+}
+
+impl Collection {
+    /// The arguments that select the tests in pytest. If a module skips itself, pytest does not know its
+    /// node IDs and runs nothing at all, so the path of such a module stands for its tests.
+    pub fn into_pytest_args(self) -> Vec<String> {
+        let mut args: Vec<_> = self
+            .test_nodes
+            .into_iter()
+            .map(|node| match split_test_node(&node).0 {
+                module if self.skippable_modules.contains(module) => module.to_string(),
+                _ => node,
+            })
+            .collect();
+        args.dedup();
+        args
+    }
 }
 
 /// One collection run below a root directory
@@ -114,9 +134,13 @@ impl<'a> Session<'a> {
 
     fn collect_module(&mut self, path: &Path) -> CollectionResult<()> {
         let source = std::fs::read_to_string(path)?;
-        let (tests, warnings) =
-            self.discovery
-                .discover_tests(path, &source, &self.config.discovery, self.rootpath)?;
+        let DiscoveredModule {
+            tests,
+            warnings,
+            can_skip,
+        } = self
+            .discovery
+            .discover_tests(path, &source, &self.config.discovery, self.rootpath)?;
         self.collection.warnings.extend(warnings);
         // A file named on the command line, such as a conftest.py, may not be a test module.
         if !tests.is_empty() || matches_any(&self.config.python_files, path) {
@@ -124,6 +148,11 @@ impl<'a> Session<'a> {
         }
 
         let module_nodeid = self.nodeid(path);
+        if can_skip {
+            self.collection
+                .skippable_modules
+                .insert(module_nodeid.clone());
+        }
         for test in tests {
             if let CasesExpansion::CannotExpand(reason) = &test.cases_expansion {
                 let nodeid = test.base_nodeid(&module_nodeid);

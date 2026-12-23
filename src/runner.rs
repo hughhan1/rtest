@@ -1,5 +1,6 @@
 //! Runs collected tests in pytest processes.
 
+use crate::cli::exit_codes;
 use crate::{subproject, DistributionMode};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -94,10 +95,9 @@ impl PytestRunner {
             workers.into_iter().map(|worker| worker.join()).collect()
         });
 
-        let mut overall_exit_code = 0;
-        for (worker_id, result) in results.into_iter().enumerate() {
+        combine_exit_codes(results.into_iter().enumerate().map(|(worker_id, result)| {
             println!("=== Worker {worker_id} ===");
-            let code = match result {
+            match result {
                 Ok(Ok(output)) => {
                     print!("{}", String::from_utf8_lossy(&output.stdout));
                     eprint!("{}", String::from_utf8_lossy(&output.stderr));
@@ -111,13 +111,20 @@ impl PytestRunner {
                     eprintln!("Worker thread panicked");
                     1
                 }
-            };
-            if code != 0 {
-                overall_exit_code = code;
             }
-        }
-        overall_exit_code
+        }))
     }
+}
+
+/// The last failure of several pytest processes. One that collected no tests only counts if none ran any.
+pub(crate) fn combine_exit_codes(codes: impl Iterator<Item = i32>) -> i32 {
+    codes
+        .max_by_key(|code| match *code {
+            exit_codes::NO_TESTS_COLLECTED => 0,
+            exit_codes::OK => 1,
+            _ => 2,
+        })
+        .unwrap_or(exit_codes::OK)
 }
 
 /// The process's exit code, or 1 when a signal ended it.
