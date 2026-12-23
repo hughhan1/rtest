@@ -1,14 +1,14 @@
 //! Subproject detection and test grouping functionality.
 
-use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
 
 /// Split a node ID into its file path and suffix, preserving the `::` separator.
 pub(crate) fn split_test_node(node: &str) -> (&str, &str) {
     node.split_at(node.find("::").unwrap_or(node.len()))
 }
 
-/// Group tests into nonempty subprojects with paths relative to each working directory.
+/// Group tests by subproject, with node IDs relative to each group's working directory.
 ///
 /// The map is ordered because callers run the groups in turn and return the last nonzero exit code.
 pub fn group_tests_by_subproject(
@@ -16,75 +16,31 @@ pub fn group_tests_by_subproject(
     test_nodes: Vec<String>,
 ) -> BTreeMap<PathBuf, Vec<String>> {
     let mut groups: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
-    let mut subproject_roots: HashSet<PathBuf> = HashSet::new();
-
-    for test_node in test_nodes {
-        let subproject_root = find_subproject_root(rootpath, &test_node);
-        let is_subproject = subproject_root != *rootpath;
-
-        if is_subproject {
-            subproject_roots.insert(subproject_root.clone());
-        }
-
-        groups.entry(subproject_root).or_default().push(test_node);
+    for node in test_nodes {
+        let (file, suffix) = split_test_node(&node);
+        let path = rootpath.join(file);
+        let directory = path
+            .ancestors()
+            .skip(1)
+            .take_while(|directory| directory.starts_with(rootpath) && *directory != rootpath)
+            .find(|directory| directory.join("pyproject.toml").exists())
+            // A path such as `../other/test_a.py` leaves the root.
+            .filter(|directory| {
+                !directory
+                    .components()
+                    .any(|part| part == Component::ParentDir)
+            })
+            .unwrap_or(rootpath);
+        let node = match path.strip_prefix(directory) {
+            Ok(file) => format!("{}{suffix}", file.display()),
+            Err(_) => node,
+        };
+        groups
+            .entry(directory.to_path_buf())
+            .or_default()
+            .push(node);
     }
-
-    if let Some(root_tests) = groups.get_mut(rootpath) {
-        root_tests.retain(|test_node| {
-            let (file_path, _) = split_test_node(test_node);
-            let test_path = rootpath.join(file_path);
-
-            !subproject_roots
-                .iter()
-                .any(|subproject| test_path.starts_with(subproject))
-        });
-    }
-
-    groups.retain(|directory, tests| {
-        if directory != rootpath {
-            *tests = make_test_paths_relative(tests, rootpath, directory);
-        }
-        !tests.is_empty()
-    });
     groups
-}
-
-fn find_subproject_root(rootpath: &Path, test_node: &str) -> PathBuf {
-    let (file_path, _) = split_test_node(test_node);
-    let test_path = rootpath.join(file_path);
-
-    // Ensure the test path is within the root path
-    let test_path = match test_path.canonicalize() {
-        Ok(path) if path.starts_with(rootpath) => path,
-        _ => return rootpath.to_path_buf(),
-    };
-
-    test_path
-        .ancestors()
-        .skip(1)
-        .take_while(|current| current.starts_with(rootpath) && *current != rootpath)
-        .find(|current| current.join("pyproject.toml").exists())
-        .unwrap_or(rootpath)
-        .to_path_buf()
-}
-
-pub fn make_test_paths_relative(
-    test_nodes: &[String],
-    old_base: &Path,
-    new_base: &Path,
-) -> Vec<String> {
-    test_nodes
-        .iter()
-        .map(|node| {
-            let (file_path, suffix) = split_test_node(node);
-
-            let absolute_path = old_base.join(file_path);
-            match absolute_path.strip_prefix(new_base) {
-                Ok(relative_path) => format!("{}{suffix}", relative_path.display()),
-                Err(_) => node.clone(),
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -113,8 +69,6 @@ mod tests {
                 "test_root.py::test_root".into(),
                 "gamma/test_child.py::test_gamma".into(),
                 "alpha/tests/test_deep.py::test_alpha".into(),
-                // Existing behavior excludes unresolved nodes under a discovered subproject.
-                "nested/test_missing.py::test_missing".into(),
             ],
         );
         let deep = Path::new("tests").join("test_deep.py");
@@ -129,5 +83,29 @@ mod tests {
         .map(|(directory, test)| (root.join(directory), vec![test.to_string()]));
         assert_eq!(groups.into_iter().collect::<Vec<_>>(), expected);
         assert!(group_tests_by_subproject(&root, vec![]).is_empty());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_tests_belong_to_the_project_that_contains_the_link() {
+        let directory = tempfile::tempdir().expect("temporary project");
+        let root = directory.path().join("root");
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).expect("nested project");
+        std::fs::write(nested.join("pyproject.toml"), "").expect("project file");
+        let shared = directory.path().join("test_shared.py");
+        std::fs::write(&shared, "").expect("shared test");
+        for (target, link) in [(&shared, "nested/test_shared.py"), (&nested, "linked")] {
+            std::os::unix::fs::symlink(target, root.join(link)).expect("link");
+        }
+        let nodes = [
+            "linked/test_shared.py::test_a",
+            "nested/test_shared.py::test_a",
+        ];
+        assert_eq!(
+            group_tests_by_subproject(&root, nodes.map(String::from).into()),
+            ["linked", "nested"]
+                .map(|name| (root.join(name), vec!["test_shared.py::test_a".to_string()]))
+                .into()
+        );
     }
 }
