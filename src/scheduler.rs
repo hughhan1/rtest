@@ -70,161 +70,73 @@ fn extract_scope(test: &str) -> &str {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_load_scheduler_empty_tests() {
-        let scheduler = DistributionMode::Load;
-        let result = scheduler.distribute_tests(vec![], NonZeroUsize::new(4).expect("positive"));
-        assert!(result.is_empty());
-    }
+    /// Mode, worker count, tests, expected batches
+    type Case<'a> = (DistributionMode, usize, &'a [&'a str], &'a [&'a [&'a str]]);
 
     #[test]
-    fn test_load_scheduler_single_worker() {
-        let scheduler = DistributionMode::Load;
-        let tests = vec!["test1".into(), "test2".into(), "test3".into()];
-        let result =
-            scheduler.distribute_tests(tests.clone(), NonZeroUsize::new(1).expect("positive"));
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0], tests);
-    }
-
-    #[test]
-    fn test_load_scheduler_round_robin() {
-        let scheduler = DistributionMode::Load;
-        let tests = vec![
-            "test1".into(),
-            "test2".into(),
-            "test3".into(),
-            "test4".into(),
-            "test5".into(),
+    fn distributes_tests_into_nonempty_batches() {
+        let scoped: &[&str] = &[
+            "b.py::test_function",
+            "a.py::TestClass::test_one",
+            "b.py::TestClass::test_one",
+            "a.py::TestClass::test_two",
+            "c.py::test_function",
+            "a.py::test_function",
         ];
-        let result = scheduler.distribute_tests(tests, NonZeroUsize::new(3).expect("positive"));
-
-        assert_eq!(result.len(), 3);
-        assert_eq!(result[0], vec!["test1", "test4"]);
-        assert_eq!(result[1], vec!["test2", "test5"]);
-        assert_eq!(result[2], vec!["test3"]);
-    }
-
-    #[test]
-    fn test_load_scheduler_more_workers_than_tests() {
-        let scheduler = DistributionMode::Load;
-        let tests = vec!["test1".into(), "test2".into()];
-        let result = scheduler.distribute_tests(tests, NonZeroUsize::new(5).expect("positive"));
-
-        assert_eq!(result.len(), 2); // Only non-empty workers
-        assert_eq!(result[0], vec!["test1"]);
-        assert_eq!(result[1], vec!["test2"]);
-    }
-
-    // LoadScope scheduler tests
-    #[test]
-    fn test_loadscope_scheduler_groups_by_scope() {
-        let scheduler = DistributionMode::LoadScope;
-        let tests = vec![
-            "tests/test_file1.py::TestClass1::test_method1".into(),
-            "tests/test_file1.py::TestClass1::test_method2".into(),
-            "tests/test_file1.py::test_function1".into(),
-            "tests/test_file2.py::TestClass2::test_method1".into(),
-            "tests/test_file2.py::test_function2".into(),
-        ];
-        let result = scheduler.distribute_tests(tests, NonZeroUsize::new(4).expect("positive"));
-
-        assert_eq!(
-            result,
-            vec![
-                vec!["tests/test_file1.py::test_function1"],
-                vec![
-                    "tests/test_file1.py::TestClass1::test_method1",
-                    "tests/test_file1.py::TestClass1::test_method2"
+        let five: &[&str] = &["1", "2", "3", "4", "5"];
+        let cases: &[Case] = &[
+            (DistributionMode::Load, 4, &[], &[]),
+            (DistributionMode::Load, 1, five, &[five]),
+            (
+                DistributionMode::Load,
+                3,
+                five,
+                &[&["1", "4"], &["2", "5"], &["3"]],
+            ),
+            (DistributionMode::Load, 5, &["1", "2"], &[&["1"], &["2"]]),
+            (
+                DistributionMode::WorkSteal,
+                3,
+                five,
+                &[&["1", "4"], &["2", "5"], &["3"]],
+            ),
+            (DistributionMode::No, 3, &[], &[]),
+            (DistributionMode::No, 5, five, &[five]),
+            (
+                DistributionMode::LoadScope,
+                4,
+                scoped,
+                &[
+                    &["a.py::test_function", "c.py::test_function"],
+                    &["a.py::TestClass::test_one", "a.py::TestClass::test_two"],
+                    &["b.py::test_function"],
+                    &["b.py::TestClass::test_one"],
                 ],
-                vec!["tests/test_file2.py::test_function2"],
-                vec!["tests/test_file2.py::TestClass2::test_method1"],
-            ]
-        );
-    }
-
-    #[test]
-    fn grouped_modes_preserve_input_order_with_one_worker() {
-        let tests = vec![
-            "z_file.py::TestClass::test_method".into(),
-            "a_file.py::test_function".into(),
+            ),
+            (
+                DistributionMode::LoadFile,
+                2,
+                scoped,
+                &[
+                    &[
+                        "a.py::TestClass::test_one",
+                        "a.py::TestClass::test_two",
+                        "a.py::test_function",
+                        "c.py::test_function",
+                    ],
+                    &["b.py::test_function", "b.py::TestClass::test_one"],
+                ],
+            ),
+            // One worker keeps the input order instead of sorting by group.
+            (DistributionMode::LoadScope, 1, scoped, &[scoped]),
+            (DistributionMode::LoadFile, 1, scoped, &[scoped]),
         ];
-        for mode in [DistributionMode::LoadScope, DistributionMode::LoadFile] {
-            assert_eq!(
-                mode.distribute_tests(tests.clone(), NonZeroUsize::MIN),
-                vec![tests.clone()]
+        for (mode, workers, tests, expected) in cases {
+            let batches = mode.distribute_tests(
+                tests.iter().map(ToString::to_string).collect(),
+                NonZeroUsize::new(*workers).expect("positive"),
             );
+            assert_eq!(&batches, expected, "{mode:?} with {workers} workers");
         }
-    }
-
-    // LoadFile scheduler tests
-    #[test]
-    fn test_loadfile_scheduler_groups_by_file() {
-        let scheduler = DistributionMode::LoadFile;
-        let tests = vec![
-            "tests/test_file3.py::test_function3".into(),
-            "tests/test_file1.py::TestClass1::test_method1".into(),
-            "tests/test_file2.py::TestClass2::test_method1".into(),
-            "tests/test_file1.py::TestClass1::test_method2".into(),
-            "tests/test_file2.py::test_function2".into(),
-            "tests/test_file1.py::test_function1".into(),
-        ];
-        let result = scheduler.distribute_tests(tests, NonZeroUsize::new(2).expect("positive"));
-
-        assert_eq!(
-            result,
-            vec![
-                vec![
-                    "tests/test_file1.py::TestClass1::test_method1",
-                    "tests/test_file1.py::TestClass1::test_method2",
-                    "tests/test_file1.py::test_function1",
-                    "tests/test_file3.py::test_function3"
-                ],
-                vec![
-                    "tests/test_file2.py::TestClass2::test_method1",
-                    "tests/test_file2.py::test_function2"
-                ],
-            ]
-        );
-    }
-
-    // WorkSteal scheduler tests
-    #[test]
-    fn test_worksteal_scheduler_round_robin() {
-        let scheduler = DistributionMode::WorkSteal;
-        let tests = vec![
-            "test1".into(),
-            "test2".into(),
-            "test3".into(),
-            "test4".into(),
-            "test5".into(),
-            "test6".into(),
-        ];
-        let result = scheduler.distribute_tests(tests, NonZeroUsize::new(3).expect("positive"));
-
-        assert_eq!(result.len(), 3);
-        // Round-robin: test1->worker0, test2->worker1, test3->worker2, test4->worker0, etc.
-        assert_eq!(result[0], vec!["test1", "test4"]);
-        assert_eq!(result[1], vec!["test2", "test5"]);
-        assert_eq!(result[2], vec!["test3", "test6"]);
-    }
-
-    // No scheduler tests
-    #[test]
-    fn test_no_scheduler_single_group() {
-        let scheduler = DistributionMode::No;
-        let tests = vec!["test1".into(), "test2".into(), "test3".into()];
-        let result =
-            scheduler.distribute_tests(tests.clone(), NonZeroUsize::new(5).expect("positive"));
-
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0], tests);
-    }
-
-    #[test]
-    fn test_no_scheduler_empty_tests() {
-        let scheduler = DistributionMode::No;
-        let result = scheduler.distribute_tests(vec![], NonZeroUsize::new(3).expect("positive"));
-        assert!(result.is_empty());
     }
 }

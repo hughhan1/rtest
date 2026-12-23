@@ -23,46 +23,26 @@ pub fn determine_worker_count(
 mod tests {
     use super::*;
 
-    fn workers(value: usize) -> NonZeroUsize {
-        NonZeroUsize::new(value).expect("positive test worker count")
+    #[test]
+    fn caps_the_requested_workers() {
+        let count = |value| NumProcesses::Count(NonZeroUsize::new(value).expect("positive"));
+        for (requested, max, expected) in [
+            (None, None, 1),
+            (Some(count(8)), Some(4), 4),
+            (Some(count(2)), Some(8), 2),
+            (Some(NumProcesses::Auto), Some(1), 1),
+            (Some(NumProcesses::Logical), Some(1), 1),
+        ] {
+            let workers = determine_worker_count(requested, max.and_then(NonZeroUsize::new));
+            assert_eq!(workers.get(), expected, "{requested:?} capped at {max:?}");
+        }
     }
 
     #[test]
-    fn test_determine_worker_count_none() {
-        let count = determine_worker_count(None, None);
-        assert_eq!(count.get(), 1);
-    }
-
-    #[test]
-    fn test_determine_worker_count_with_max() {
-        let count = determine_worker_count(Some(NumProcesses::Count(workers(8))), Some(workers(4)));
-        assert_eq!(count.get(), 4);
-    }
-
-    #[test]
-    fn test_determine_worker_count_under_max() {
-        let count = determine_worker_count(Some(NumProcesses::Count(workers(2))), Some(workers(8)));
-        assert_eq!(count.get(), 2);
-    }
-
-    #[test]
-    fn test_determine_worker_count_auto_vs_logical() {
-        let auto_count = determine_worker_count(Some(NumProcesses::Auto), None);
-        let logical_count = determine_worker_count(Some(NumProcesses::Logical), None);
-
-        // Auto (physical cores) should be <= logical cores
-        assert!(auto_count <= logical_count);
-    }
-
-    #[test]
-    fn test_determine_worker_count_auto_with_max() {
-        let count = determine_worker_count(Some(NumProcesses::Auto), Some(workers(1)));
-        assert_eq!(count.get(), 1);
-    }
-
-    #[test]
-    fn test_determine_worker_count_logical_with_max() {
-        let count = determine_worker_count(Some(NumProcesses::Logical), Some(workers(2)));
-        assert!(count.get() <= 2);
+    fn auto_counts_physical_cores_and_logical_counts_threads() {
+        assert!(
+            determine_worker_count(Some(NumProcesses::Auto), None)
+                <= determine_worker_count(Some(NumProcesses::Logical), None)
+        );
     }
 }
