@@ -251,7 +251,7 @@ def _run_single_test(test_case: TestCase) -> TestResult:
                     setup()
                 try:
                     bound_method: Callable[..., object] = getattr(instance, test_case.target.name)
-                    bound_method(**test_case.kwargs)
+                    returned = bound_method(**test_case.kwargs)
                 finally:
                     teardown: Callable[[], object] | None = getattr(instance, "teardown_method", None) or getattr(
                         instance, "tearDown", None
@@ -259,7 +259,14 @@ def _run_single_test(test_case: TestCase) -> TestResult:
                     if teardown is not None:
                         teardown()
             else:
-                test_case.target(**test_case.kwargs)
+                returned = test_case.target(**test_case.kwargs)
+            # Calling an async def or generator function only creates the object that would run its body.
+            if inspect.iscoroutine(returned) or inspect.isasyncgen(returned) or inspect.isgenerator(returned):
+                message = (
+                    "async def and generator tests are not supported by the native runner: "
+                    f"the test returned an unconsumed {type(returned).__name__}"
+                )
+                status = Error(TracebackInfo(message), NotImplementedError.__name__)
     except AssertionError as e:
         status = Failed(TracebackInfo(traceback.format_exc()), type(e).__name__)
     except Exception as e:
