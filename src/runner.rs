@@ -50,12 +50,6 @@ pub(crate) fn parse_env_vars(env_vars: &[String], warn: impl Fn(&str)) -> Vec<(S
 
 /// Execute tests in parallel across multiple workers
 pub fn execute_tests_parallel(config: &ParallelExecutionConfig, test_nodes: Vec<String>) -> i32 {
-    log::info!(
-        "Running tests with {} workers using {} distribution",
-        config.worker_count,
-        config.dist_mode
-    );
-
     let test_groups = subproject::group_tests_by_subproject(config.rootpath, test_nodes);
     let mut worker_pool = WorkerPool::new();
     let mut worker_id = 0;

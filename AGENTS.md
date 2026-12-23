@@ -44,7 +44,6 @@ uv run ty check python/ tests/ scripts/
 
 ### Debugging
 ```bash
-RUST_LOG=debug uv run rtest path/to/test.py --collect-only  # Verbose collection
 uv run pytest path/to/test.py --collect-only                # Compare with pytest
 ```
 

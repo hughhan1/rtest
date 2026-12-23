@@ -1,6 +1,5 @@
 //! Configuration parsing for pytest settings from pyproject.toml
 
-use log::debug;
 use std::path::{Path, PathBuf};
 use toml::Value;
 
@@ -19,27 +18,11 @@ pub struct PytestConfig {
 
 /// Read pytest configuration from pyproject.toml
 pub fn read_pytest_config(root_path: &Path) -> PytestConfig {
-    let pyproject_path = root_path.join("pyproject.toml");
-
-    if !pyproject_path.exists() {
-        debug!("No pyproject.toml found at {pyproject_path:?}");
+    let Ok(content) = std::fs::read_to_string(root_path.join("pyproject.toml")) else {
         return PytestConfig::default();
-    }
-
-    let content = match std::fs::read_to_string(&pyproject_path) {
-        Ok(content) => content,
-        Err(e) => {
-            debug!("Failed to read pyproject.toml: {e}");
-            return PytestConfig::default();
-        }
     };
-
-    let toml_value: Value = match toml::from_str(&content) {
-        Ok(value) => value,
-        Err(e) => {
-            debug!("Failed to parse pyproject.toml: {e}");
-            return PytestConfig::default();
-        }
+    let Ok(toml_value) = toml::from_str::<Value>(&content) else {
+        return PytestConfig::default();
     };
 
     let mut config = PytestConfig::default();
@@ -51,7 +34,6 @@ pub fn read_pytest_config(root_path: &Path) -> PytestConfig {
 
     if let Some(values) = read_string_array(ini_options, "testpaths") {
         config.testpaths = values.map(PathBuf::from).collect();
-        debug!("Found testpaths in pyproject.toml: {:?}", config.testpaths);
     }
 
     for (name, patterns) in [
@@ -61,7 +43,6 @@ pub fn read_pytest_config(root_path: &Path) -> PytestConfig {
     ] {
         if let Some(values) = read_string_array(ini_options, name) {
             *patterns = values.map(String::from).collect();
-            debug!("Found {name} in pyproject.toml: {patterns:?}");
         }
     }
 

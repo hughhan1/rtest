@@ -58,13 +58,13 @@ pub fn execute_tests(
     {
         Ok(status) => status,
         Err(e) => {
-            log::error!("Failed to execute pytest command: {e}");
+            eprintln!("Failed to execute pytest command: {e}");
             return 1;
         }
     };
 
     run_status.code().unwrap_or_else(|| {
-        log::warn!("Pytest process terminated by signal");
+        eprintln!("Pytest process terminated: {run_status}");
         1
     })
 }
