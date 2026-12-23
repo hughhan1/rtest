@@ -42,7 +42,13 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7.0.0
         with:
-          python-version: "3.14"
+          # --find-interpreter builds only for the versions it finds, and runner images do not ship all of them.
+          python-version: |
+            3.10
+            3.11
+            3.12
+            3.13
+            3.14
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
