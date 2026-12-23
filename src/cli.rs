@@ -16,12 +16,11 @@ pub mod exit_codes {
 }
 
 /// Test runner backend to use.
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum Runner {
     /// No pytest required
     Native,
     /// Full pytest compatibility
-    #[default]
     Pytest,
 }
 
@@ -33,7 +32,7 @@ pub struct Args {
     pub env: Vec<String>,
 
     /// Worker count: a positive integer, auto, or logical
-    #[arg(long, short = 'n', alias = "numprocesses")]
+    #[arg(long, short = 'n')]
     pub numprocesses: Option<NumProcesses>,
 
     /// Maximum number of worker processes (must be positive)

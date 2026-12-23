@@ -1,8 +1,6 @@
 """CLI exit codes."""
 
-from typing import Final, Literal
-
-ExitCode = Literal[0, 1, 4]
+from typing import Final
 
 
 class ExitCodeValues:
