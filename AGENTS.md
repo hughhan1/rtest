@@ -58,7 +58,7 @@ rtest/
 │   │   └── nodes.rs            # Session and directory/module traversal
 │   ├── python_discovery/       # AST parsing for test discovery
 │   │   └── discovery.rs        # Test discovery logic
-│   ├── runner.rs               # Parallel pytest execution
+│   ├── runner.rs               # Runs pytest processes
 │   └── native_runner.rs        # Native runner (no pytest dependency)
 ├── python/rtest/               # Python package
 │   ├── __init__.py             # Public API (mark, raises)

@@ -13,7 +13,7 @@ use crate::runner::PytestRunner;
 use crate::scheduler::DistributionMode;
 use crate::{
     collect_tests_rust, determine_worker_count, display_collection_results, execute_native,
-    execute_tests, execute_tests_parallel, subproject, NativeRunnerConfig, ParallelExecutionConfig,
+    subproject, NativeRunnerConfig,
 };
 use std::num::NonZeroUsize;
 
@@ -35,9 +35,6 @@ fn get_python_executable(py: Python) -> String {
 fn run_tests(py: Python, pytest_args: Option<Vec<String>>) -> i32 {
     let pytest_args = pytest_args.unwrap_or_default();
 
-    // Use the current Python executable
-    let mut runner = PytestRunner::new(get_python_executable(py), &[]);
-
     // Determine root path: if the first argument is a path and not a pytest flag, use it
     let (rootpath, filtered_args) = match pytest_args.first() {
         Some(first_arg)
@@ -58,21 +55,14 @@ fn run_tests(py: Python, pytest_args: Option<Vec<String>>) -> i32 {
     };
 
     let config = read_pytest_config(&rootpath, &filtered_args);
+    let runner = PytestRunner::new(get_python_executable(py), config.pattern_args.clone(), &[]);
     let test_nodes =
         match collect_and_display(&rootpath, &config, &filtered_args, &mut std::io::sink()) {
             ControlFlow::Continue(collection) => collection.test_nodes,
             ControlFlow::Break(code) => return code,
         };
 
-    runner.initial_args.extend(config.pattern_args);
-    execute_tests(
-        &runner.program,
-        &runner.initial_args,
-        test_nodes,
-        filtered_args,
-        Some(&rootpath),
-        &runner.env_vars,
-    )
+    runner.execute_tests(&rootpath, &test_nodes, &filtered_args)
 }
 
 fn collect_and_display(
@@ -161,10 +151,13 @@ fn main_cli_with_args(py: Python, argv: Vec<String>) {
         }
         Runner::Pytest => {
             // Legacy pytest-based runner
-            let mut runner = PytestRunner::new(python_executable, &args.env);
+            let runner = PytestRunner::new(
+                python_executable,
+                pytest_config.pattern_args.clone(),
+                &args.env,
+            );
 
             let collection = collect_cli_tests(&rootpath, &pytest_config, &args);
-            runner.initial_args.extend(pytest_config.pattern_args);
 
             let exit_code =
                 if worker_count == NonZeroUsize::MIN || args.dist == DistributionMode::No {
@@ -175,15 +168,7 @@ fn main_cli_with_args(py: Python, argv: Vec<String>) {
                     let mut overall_exit_code = 0;
 
                     for (subproject_root, tests) in test_groups {
-                        let code = execute_tests(
-                            &runner.program,
-                            &runner.initial_args,
-                            tests,
-                            vec![],
-                            Some(&subproject_root),
-                            &runner.env_vars,
-                        );
-
+                        let code = runner.execute_tests(&subproject_root, &tests, &[]);
                         if code != 0 {
                             overall_exit_code = code;
                         }
@@ -191,15 +176,12 @@ fn main_cli_with_args(py: Python, argv: Vec<String>) {
 
                     overall_exit_code
                 } else {
-                    let config = ParallelExecutionConfig {
-                        program: &runner.program,
-                        initial_args: &runner.initial_args,
+                    runner.execute_tests_parallel(
+                        &rootpath,
+                        collection.test_nodes,
                         worker_count,
-                        dist_mode: args.dist,
-                        rootpath: &rootpath,
-                        env_vars: &runner.env_vars,
-                    };
-                    execute_tests_parallel(&config, collection.test_nodes)
+                        args.dist,
+                    )
                 };
             std::process::exit(exit_code);
         }
