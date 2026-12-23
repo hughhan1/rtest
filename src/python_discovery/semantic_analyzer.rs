@@ -519,7 +519,7 @@ impl<'a> SemanticTestDiscovery<'a> {
         }
 
         match self.module_resolver.resolve_and_load(module_path) {
-            Ok(parsed_module) => {
+            Ok(Some(parsed_module)) => {
                 // Build resolver for constants in this external module
                 let external_resolver = ConstantResolver::from_module_with_imports(
                     &parsed_module.module,
@@ -556,7 +556,7 @@ impl<'a> SemanticTestDiscovery<'a> {
                 self.class_cache.extend(classes);
             }
             // External or unresolvable modules are marked as attempted below.
-            Err(CollectionError::ImportError(_)) => {}
+            Ok(None) => {}
             // Python can still import a module in another encoding, so its subclasses keep their own tests.
             Err(CollectionError::IoError(error)) => self.warnings.push(CollectionWarning {
                 file_path: self.path.to_string_lossy().into_owned(),

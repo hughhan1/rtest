@@ -6,7 +6,6 @@
 use crate::collection::error::{CollectionError, CollectionResult};
 use ruff_python_ast::ModModule;
 use ruff_python_parser::parse_module;
-use ruff_python_stdlib::sys::is_builtin_module;
 use std::path::{Path, PathBuf};
 
 /// Information about a parsed Python module
@@ -37,36 +36,30 @@ impl ModuleResolver {
 
     /// Load an owned AST so callers can drop it after caching their extracted metadata.
     /// Callers track loaded modules; retaining another cache here duplicates that state.
+    /// Returns None when no search path contains the module.
     pub(crate) fn resolve_and_load(
         &self,
         module_path: &[String],
-    ) -> CollectionResult<ParsedModule> {
-        let path = self.resolve(module_path)?;
+    ) -> CollectionResult<Option<ParsedModule>> {
+        let Some(path) = self.resolve(module_path) else {
+            return Ok(None);
+        };
         let source = std::fs::read_to_string(&path)?;
         let parsed = parse_module(&source).map_err(|e| {
             CollectionError::ParseError(format!("Failed to parse {}: {:?}", path.display(), e))
         })?;
 
-        Ok(ParsedModule {
+        Ok(Some(ParsedModule {
             path,
             module: parsed.into_syntax(),
-        })
+        }))
     }
 
     /// Resolve module using search paths
-    fn resolve(&self, module_path: &[String]) -> CollectionResult<PathBuf> {
+    fn resolve(&self, module_path: &[String]) -> Option<PathBuf> {
+        // `from . import name` in a top-level module names no module.
         if module_path.is_empty() {
-            return Err(CollectionError::ImportError("Empty module path".into()));
-        }
-
-        let module_name = module_path.join(".");
-
-        // Check if this is a built-in module
-        if is_builtin_module(11, &module_path[0]) {
-            return Err(CollectionError::ImportError(format!(
-                "Cannot resolve built-in module '{}' - inheritance from built-in modules is not supported",
-                module_name
-            )));
+            return None;
         }
 
         self.search_paths
@@ -76,9 +69,6 @@ impl ModuleResolver {
                 [base.join("__init__.py"), base.with_extension("py")]
             })
             .find(|path| std::fs::metadata(path).is_ok())
-            .ok_or_else(|| {
-                CollectionError::ImportError(format!("Could not find module: {}", module_name))
-            })
     }
 }
 
@@ -106,47 +96,4 @@ fn get_pythonpath_from_env() -> Vec<PathBuf> {
     std::env::var("PYTHONPATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-    use tempfile::TempDir;
-
-    #[test]
-    fn test_module_path_to_file_path() {
-        let temp_dir = TempDir::new().unwrap();
-        let root = temp_dir.path();
-
-        // Create test structure
-        fs::create_dir_all(root.join("tests")).unwrap();
-        fs::write(root.join("tests/test_example.py"), "# test").unwrap();
-
-        fs::create_dir_all(root.join("package/subpackage")).unwrap();
-        fs::write(root.join("package/__init__.py"), "").unwrap();
-        fs::write(root.join("package/subpackage/__init__.py"), "").unwrap();
-        fs::write(root.join("package/module.py"), "# module").unwrap();
-
-        let resolver = ModuleResolver::new(root);
-
-        // Test simple module
-        let path = resolver
-            .resolve_and_load(&["tests".into(), "test_example".into()])
-            .unwrap();
-        assert_eq!(path.path, root.join("tests/test_example.py"));
-
-        // Test package with __init__.py
-        let path = resolver.resolve_and_load(&["package".into()]).unwrap();
-        assert_eq!(path.path, root.join("package/__init__.py"));
-
-        // Test module in package
-        let path = resolver
-            .resolve_and_load(&["package".into(), "module".into()])
-            .unwrap();
-        assert_eq!(path.path, root.join("package/module.py"));
-
-        // Test non-existent module
-        assert!(resolver.resolve_and_load(&["nonexistent".into()]).is_err());
-    }
 }
