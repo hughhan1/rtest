@@ -1,6 +1,5 @@
 """Common test helper functions for rtest tests."""
 
-import re
 import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -99,16 +98,3 @@ def extract_test_lines(output_lines: list[str]) -> list[str]:
         List of cleaned test lines
     """
     return [line.strip() for line in output_lines if line.startswith("  ") and "::" in line and "test_" in line]
-
-
-def get_collected_count(output: str) -> int | None:
-    """Parse the 'collected N item(s)' count from output.
-
-    Args:
-        output: Full output string from test collection
-
-    Returns:
-        Number of collected items, or None if not found
-    """
-    match = re.search(r"collected (\d+) items?", output)
-    return int(match.group(1)) if match else None
