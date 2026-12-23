@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use super::cases::LiteralValue;
 use super::module_resolver::{resolve_relative_import, ModuleResolver};
+use crate::collection::error::{CollectionError, CollectionResult};
 
 /// Maximum import-chain depth when loading modules on demand.
 const MAX_IMPORT_DEPTH: usize = 8;
@@ -67,7 +68,8 @@ enum PendingElement {
 /// Binding created by `import` / `from ... import`.
 #[derive(Debug)]
 struct ImportBinding {
-    module_path: Vec<String>,
+    /// Err holds the level of a relative import that leaves the top-level package.
+    module_path: Result<Vec<String>, usize>,
     /// None for a module import; Some(name) for an imported member.
     imported_name: Option<String>,
 }
@@ -258,23 +260,31 @@ fn try_pending_sequence(expr: &Expr) -> Option<Vec<PendingElement>> {
     Some(elements)
 }
 
+/// Absolute path of an expression that starts with an imported name.
+fn imported_path<'a>(
+    expr: &'a Expr,
+    imports: &'a HashMap<String, ImportBinding>,
+) -> Option<Result<Vec<&'a str>, usize>> {
+    let name = UnqualifiedName::from_expr(expr)?;
+    let (first, rest) = name.segments().split_first()?;
+    let import = imports.get(*first)?;
+    let module_path = match &import.module_path {
+        Ok(module_path) => module_path,
+        Err(level) => return Some(Err(*level)),
+    };
+    Some(Ok(module_path
+        .iter()
+        .chain(&import.imported_name)
+        .map(String::as_str)
+        .chain(rest.iter().copied())
+        .collect()))
+}
+
 fn imported_expression_name(
     expr: &Expr,
     imports: &HashMap<String, ImportBinding>,
 ) -> Option<String> {
-    let name = UnqualifiedName::from_expr(expr)?;
-    let (first, rest) = name.segments().split_first()?;
-    let import = imports.get(*first)?;
-    Some(
-        import
-            .module_path
-            .iter()
-            .map(String::as_str)
-            .chain(import.imported_name.iter().map(String::as_str))
-            .chain(rest.iter().copied())
-            .collect::<Vec<_>>()
-            .join("."),
-    )
+    Some(imported_path(expr, imports)?.ok()?.join("."))
 }
 
 fn is_enum_class_name(name: &str) -> bool {
@@ -346,6 +356,46 @@ impl ConstantResolver {
             expr,
             &self.modules.borrow().get(&self.current_path)?.imports,
         )
+    }
+
+    /// Module path and name of an imported class, or None when `expr` does not start with an import.
+    pub(crate) fn imported_class(
+        &self,
+        expr: &Expr,
+    ) -> CollectionResult<Option<(Vec<String>, String)>> {
+        let modules = self.modules.borrow();
+        let path = modules
+            .get(&self.current_path)
+            .and_then(|module| imported_path(expr, &module.imports))
+            .transpose()
+            .map_err(|level| {
+                CollectionError::ImportError(format!(
+                    "Attempted relative import beyond top-level package (level {} from depth {})",
+                    level,
+                    self.current_path.len()
+                ))
+            })?;
+        Ok(path
+            .as_deref()
+            .and_then(<[_]>::split_last)
+            .map(|(name, module_path)| {
+                let module_path = module_path.iter().map(ToString::to_string).collect();
+                (module_path, name.to_string())
+            }))
+    }
+
+    /// Names that the module binds with `from ... import`, each with the module and name it refers to.
+    pub(crate) fn imported_members(&self) -> Vec<(String, (Vec<String>, String))> {
+        let modules = self.modules.borrow();
+        modules
+            .get(&self.current_path)
+            .into_iter()
+            .flat_map(|module| &module.imports)
+            .filter_map(|(name, import)| {
+                let module_path = import.module_path.clone().ok()?;
+                Some((name.clone(), (module_path, import.imported_name.clone()?)))
+            })
+            .collect()
     }
 
     pub(crate) fn has_runtime_parameters(&self) -> bool {
@@ -479,7 +529,7 @@ impl ConstantResolver {
         if import.imported_name.is_none() && rest.is_empty() {
             return None;
         }
-        let abs = &import.module_path;
+        let abs = import.module_path.as_ref().ok()?;
         self.ensure_loaded(abs, depth + 1);
         let imported_path: Vec<&str> = import
             .imported_name
@@ -554,8 +604,9 @@ impl ConstantResolver {
         };
         let import = module.imports.get(base)?;
         let imported_name = import.imported_name.as_deref()?;
-        self.ensure_loaded(&import.module_path, depth + 1);
-        self.lookup_class_member(&import.module_path, imported_name, member, depth + 1)
+        let abs = import.module_path.as_ref().ok()?;
+        self.ensure_loaded(abs, depth + 1);
+        self.lookup_class_member(abs, imported_name, member, depth + 1)
     }
 }
 
@@ -578,10 +629,8 @@ fn collect_imports(module: &ModModule, context: &[String]) -> HashMap<String, Im
                     Vec::new()
                 };
 
-                let Some(module_path) = resolve_relative_import(context, level, &module_path)
-                else {
-                    continue;
-                };
+                let module_path =
+                    resolve_relative_import(context, level, &module_path).ok_or(level);
                 for alias in &import_from.names {
                     let imported_name = alias.name.to_string();
                     if imported_name == "*" {
@@ -608,7 +657,7 @@ fn collect_imports(module: &ModModule, context: &[String]) -> HashMap<String, Im
                         imports.insert(
                             asname.to_string(),
                             ImportBinding {
-                                module_path: parts,
+                                module_path: Ok(parts),
                                 imported_name: None,
                             },
                         );
@@ -616,7 +665,7 @@ fn collect_imports(module: &ModModule, context: &[String]) -> HashMap<String, Im
                         imports.insert(
                             first.clone(),
                             ImportBinding {
-                                module_path: vec![first.clone()],
+                                module_path: Ok(vec![first.clone()]),
                                 imported_name: None,
                             },
                         );
