@@ -84,7 +84,7 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Whether the configured patterns let collection enter this directory or module.
+    /// Whether the configured patterns let a directory walk enter this directory or module.
     fn is_selected(&self, path: &Path) -> bool {
         if path.is_dir() {
             path.file_name() != Some(OsStr::new("__pycache__"))
