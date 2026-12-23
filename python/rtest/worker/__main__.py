@@ -31,13 +31,13 @@ def main() -> int:
     )
     parser.add_argument(
         "--python-classes",
-        nargs="+",
+        nargs="*",
         default=["Test*"],
         help="Glob patterns for test class names using fnmatch syntax (default: Test*)",
     )
     parser.add_argument(
         "--python-functions",
-        nargs="+",
+        nargs="*",
         default=["test*"],
         help="Glob patterns for test function/method names using fnmatch syntax (default: test*)",
     )

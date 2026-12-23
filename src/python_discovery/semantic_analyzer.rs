@@ -220,9 +220,12 @@ impl<'a> SemanticTestDiscovery<'a> {
             let Some(name) = bound_class_name(stmt) else {
                 continue;
             };
-            // Only the last definition of a name is left when pytest looks at the module.
+            // Only the last definition of a name is left when pytest looks at the module. It collects
+            // unittest classes under any name, but resolving the bases of every class would load more
+            // modules, so only the default prefix is checked for them.
             let test_class = stmt.as_class_def_stmt().filter(|class| {
-                self.config.is_test_class(&class.name) && defined.insert(class.name.as_str())
+                (self.config.is_test_class(&class.name) || class.name.starts_with("Test"))
+                    && defined.insert(class.name.as_str())
             });
             if test_class.is_none() && !local_bases.contains(name) {
                 continue;
@@ -291,11 +294,14 @@ impl<'a> SemanticTestDiscovery<'a> {
                     .iter()
                     .any(|keyword| is_from_abc(&keyword.value, "ABCMeta")),
             test_flag,
+            // Whether a subclass is a unittest class is not known yet.
             test_methods: class_def
                 .body
                 .iter()
                 .filter_map(Stmt::as_function_def_stmt)
-                .filter(|func| self.config.is_test_function(&func.name))
+                .filter(|func| {
+                    func.name.starts_with("test") || self.config.is_test_function(&func.name)
+                })
                 .filter(|func| members.get(&func.name.id) != Some(&Member::Other))
                 .map(|func| TestMethodInfo {
                     name: func.name.to_string(),
@@ -317,6 +323,12 @@ impl<'a> SemanticTestDiscovery<'a> {
         let class_name = class_def.name.as_str();
 
         let ancestors = self.collect_ancestors(info, &mut Vec::new())?;
+        // pytest leaves unittest classes to unittest, which ignores the patterns. If it is not known whether
+        // the class is one, either rule is enough, so that no test is left out silently.
+        let follows_unittest = ancestors.is_unittest || ancestors.has_unknown;
+        if !follows_unittest && !self.config.is_test_class(class_name) {
+            return Ok(vec![]);
+        }
         let classes = std::iter::once(info).chain(ancestors.classes.iter().map(Rc::as_ref));
         // An inherited `__init_subclass__` may set `__test__`, so then only pytest knows its value.
         let set_by_base = ancestors
@@ -372,7 +384,9 @@ impl<'a> SemanticTestDiscovery<'a> {
                 .filter(|(_, member)| **member == Member::Other);
             names.extend(hidden.map(|(name, _)| name.as_str()));
             for method in class.test_methods.iter().rev() {
-                if names.insert(method.name.as_str()) {
+                let is_test = follows_unittest && method.name.starts_with("test")
+                    || !ancestors.is_unittest && self.config.is_test_function(&method.name);
+                if is_test && names.insert(method.name.as_str()) {
                     methods.push(method.clone());
                 }
             }
