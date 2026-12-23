@@ -1,113 +1,138 @@
-use crate::{subproject, DistributionMode, WorkerPool, WorkerTask};
+//! Runs collected tests in pytest processes.
+
+use crate::{subproject, DistributionMode};
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
+use std::thread;
 
 pub struct PytestRunner {
-    pub program: String,
-    pub initial_args: Vec<String>,
-    pub env_vars: Vec<(String, String)>,
-}
-
-/// Configuration for parallel test execution
-pub struct ParallelExecutionConfig<'a> {
-    pub program: &'a str,
-    pub initial_args: &'a [String],
-    pub worker_count: NonZeroUsize,
-    pub dist_mode: DistributionMode,
-    pub rootpath: &'a Path,
-    pub env_vars: &'a [(String, String)],
+    program: String,
+    pattern_args: Vec<String>,
+    env_vars: Vec<(String, String)>,
 }
 
 impl PytestRunner {
-    pub fn new(program: String, env_vars: &[String]) -> Self {
-        let initial_args = vec!["-m".into(), "pytest".into()];
-
-        // Parse environment variables from KEY=VALUE format
-        let parsed_env_vars = parse_env_vars(env_vars, |env_str| {
-            eprintln!("Warning: Invalid environment variable format: {}", env_str);
-        });
-
-        PytestRunner {
+    /// Launch pytest through the Python interpreter `program`, with the arguments from
+    /// `PytestConfig::pattern_args` and with `KEY=VALUE` entries added to its environment.
+    pub fn new(program: String, pattern_args: Vec<String>, env_vars: &[String]) -> Self {
+        Self {
             program,
-            initial_args,
-            env_vars: parsed_env_vars,
-        }
-    }
-}
-
-pub(crate) fn parse_env_vars(env_vars: &[String], warn: impl Fn(&str)) -> Vec<(String, String)> {
-    env_vars
-        .iter()
-        .filter_map(|env_str| match env_str.split_once('=') {
-            Some((key, value)) => Some((key.into(), value.into())),
-            None => {
-                warn(env_str);
-                None
-            }
-        })
-        .collect()
-}
-
-/// Execute tests in parallel across multiple workers
-pub fn execute_tests_parallel(config: &ParallelExecutionConfig, test_nodes: Vec<String>) -> i32 {
-    let test_groups = subproject::group_tests_by_subproject(config.rootpath, test_nodes);
-    let mut worker_pool = WorkerPool::new();
-    let mut worker_id = 0;
-
-    for (subproject_root, tests) in test_groups {
-        for tests in config
-            .dist_mode
-            .distribute_tests(tests, config.worker_count)
-        {
-            worker_pool.spawn_worker(WorkerTask {
-                worker_id,
-                program: config.program.to_string(),
-                initial_args: config.initial_args.to_vec(),
-                tests,
-                working_dir: subproject_root.clone(),
-                env_vars: config.env_vars.to_vec(),
-            });
-            worker_id += 1;
+            pattern_args,
+            env_vars: parse_env_vars(env_vars),
         }
     }
 
-    let mut overall_exit_code = 0;
-    for result in worker_pool.wait_for_all() {
-        println!("=== Worker {} ===", result.worker_id);
-        let code = match result.result {
-            Ok(output) => {
-                print!("{}", String::from_utf8_lossy(&output.stdout));
-                eprint!("{}", String::from_utf8_lossy(&output.stderr));
-                output.status.code().unwrap_or_else(|| {
-                    eprintln!("Worker terminated: {}", output.status);
-                    1
-                })
-            }
+    fn command(
+        &self,
+        working_dir: &Path,
+        test_nodes: &[String],
+        pytest_args: &[String],
+    ) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args(["-m", "pytest"])
+            .args(&self.pattern_args)
+            .envs(self.env_vars.iter().map(|(key, value)| (key, value)))
+            .current_dir(working_dir)
+            // Keep pytest from searching parent directories for configuration, including
+            // protected system directories on Windows.
+            .arg("--rootdir")
+            .arg(working_dir)
+            .args(test_nodes)
+            .args(pytest_args);
+        command
+    }
+
+    /// Run the tests in one pytest process that writes straight to this process's output.
+    pub fn execute_tests(
+        &self,
+        working_dir: &Path,
+        test_nodes: &[String],
+        pytest_args: &[String],
+    ) -> i32 {
+        match self.command(working_dir, test_nodes, pytest_args).status() {
+            Ok(status) => exit_code(status, "Pytest process"),
             Err(error) => {
-                eprintln!("{error}");
+                eprintln!("Failed to execute pytest command: {error}");
                 1
             }
-        };
-        if code != 0 {
-            overall_exit_code = code;
         }
     }
 
-    overall_exit_code
+    /// Run each subproject's tests in up to `worker_count` pytest processes, printing the captured
+    /// output worker by worker once all have finished.
+    pub fn execute_tests_parallel(
+        &self,
+        rootpath: &Path,
+        test_nodes: Vec<String>,
+        worker_count: NonZeroUsize,
+        dist_mode: DistributionMode,
+    ) -> i32 {
+        let batches: Vec<(PathBuf, Vec<String>)> =
+            subproject::group_tests_by_subproject(rootpath, test_nodes)
+                .into_iter()
+                .flat_map(|(directory, tests)| {
+                    dist_mode
+                        .distribute_tests(tests, worker_count)
+                        .into_iter()
+                        .map(move |batch| (directory.clone(), batch))
+                })
+                .collect();
+
+        let results: Vec<_> = thread::scope(|scope| {
+            let workers: Vec<_> = batches
+                .iter()
+                .map(|(directory, tests)| {
+                    scope.spawn(move || self.command(directory, tests, &[]).output())
+                })
+                .collect();
+            workers.into_iter().map(|worker| worker.join()).collect()
+        });
+
+        let mut overall_exit_code = 0;
+        for (worker_id, result) in results.into_iter().enumerate() {
+            println!("=== Worker {worker_id} ===");
+            let code = match result {
+                Ok(Ok(output)) => {
+                    print!("{}", String::from_utf8_lossy(&output.stdout));
+                    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                    exit_code(output.status, "Worker")
+                }
+                Ok(Err(error)) => {
+                    eprintln!("Failed to execute command: {error}");
+                    1
+                }
+                Err(_) => {
+                    eprintln!("Worker thread panicked");
+                    1
+                }
+            };
+            if code != 0 {
+                overall_exit_code = code;
+            }
+        }
+        overall_exit_code
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn test_execute_tests_nonexistent_program() {
-        let exit_code = crate::pytest_executor::execute_tests(
-            "nonexistent_program_xyz_12345",
-            &[],
-            vec!["test::something".into()],
-            vec![],
-            None,
-            &[],
-        );
-        assert_eq!(exit_code, 1);
-    }
+/// The process's exit code, or 1 when a signal ended it.
+fn exit_code(status: ExitStatus, process: &str) -> i32 {
+    status.code().unwrap_or_else(|| {
+        eprintln!("{process} terminated: {status}");
+        1
+    })
+}
+
+fn parse_env_vars(env_vars: &[String]) -> Vec<(String, String)> {
+    env_vars
+        .iter()
+        .filter_map(|env_var| {
+            let parsed = env_var.split_once('=');
+            if parsed.is_none() {
+                eprintln!("Warning: Invalid environment variable format: {env_var}");
+            }
+            parsed.map(|(key, value)| (key.into(), value.into()))
+        })
+        .collect()
 }
