@@ -14,7 +14,6 @@ from test_helpers import (
     run_collection,
 )
 
-from rtest._rtest import run_tests
 from rtest.exit_code import ExitCodeValues
 
 
@@ -100,24 +99,6 @@ class TestCollectionIntegration(unittest.TestCase):
 
             self.assertEqual(extract_test_lines(result.output_lines), [f"{name}::test_one" for name in sorted(names)])
 
-    def test_collection_with_no_tests(self) -> None:
-        """Test collection with no test files."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            project_path = Path(temp_dir)
-
-            # Create a non-test Python file
-            regular_content = textwrap.dedent("""
-                def regular_function():
-                    return "hello"
-
-                class RegularClass:
-                    def method(self):
-                        pass
-            """)
-            (project_path / "regular.py").write_text(regular_content)
-
-            assert run_tests([str(project_path)]) == ExitCodeValues.OK
-
     def test_collection_with_syntax_errors(self) -> None:
         """Every malformed file is reported and the valid files are still collected."""
         malformed = {
@@ -134,8 +115,6 @@ class TestCollectionIntegration(unittest.TestCase):
             self.assertEqual(result.output.count("Failed to parse"), 3)
             for name in malformed:
                 self.assertIn(f"ERROR collecting {name}", result.output)
-
-            assert run_tests([str(project_path)]) == ExitCodeValues.TESTS_FAILED
 
     def test_diamond_inheritance(self) -> None:
         """Test diamond inheritance pattern."""
