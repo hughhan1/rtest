@@ -280,8 +280,8 @@ def run_tests(
     root: Path,
     output_file: Path,
     test_files: list[Path],
-    python_classes: list[str] | None = None,
-    python_functions: list[str] | None = None,
+    python_classes: list[str],
+    python_functions: list[str],
 ) -> int:
     """Run tests from the given files and write results to JSONL.
 
@@ -289,17 +289,12 @@ def run_tests(
         root: Repository root path.
         output_file: Path to write JSONL results.
         test_files: List of test files to run.
-        python_classes: Patterns for test class names (default: ["Test*"]).
-        python_functions: Patterns for test function/method names (default: ["test*"]).
+        python_classes: Patterns for test class names.
+        python_functions: Patterns for test function/method names.
 
     Returns:
         Exit code: 0 if all passed/skipped, 1 if any failed/error.
     """
-    if python_classes is None:
-        python_classes = ["Test*"]
-    if python_functions is None:
-        python_functions = ["test*"]
-
     # Add the root, then test directories, preserving sibling-import precedence.
     test_dirs = {str(f.parent.resolve()) for f in test_files}
     for test_dir in [str(root.resolve()), *sorted(test_dirs)]:
@@ -308,13 +303,10 @@ def run_tests(
 
     all_test_cases: list[TestCase] = []
     results: list[TestResult] = []
-    loaded_modules: list[str] = []
 
     for file_path in test_files:
         try:
             module: ModuleType = _import_module_from_file(file_path.resolve(), root.resolve())
-            module_name: str = module.__name__
-            loaded_modules.append(module_name)
             test_cases = _discover_tests_in_module(module, file_path, root, python_classes, python_functions)
             all_test_cases.extend(test_cases)
         except Exception as e:
@@ -329,9 +321,6 @@ def run_tests(
     all_test_cases.sort(key=lambda tc: tc.nodeid)
 
     results.extend(_run_single_test(test_case) for test_case in all_test_cases)
-
-    for loaded_module_name in loaded_modules:
-        sys.modules.pop(loaded_module_name, None)
 
     output_file.parent.mkdir(parents=True, exist_ok=True)
     # File names and output can hold characters that UTF-8 cannot encode, which would make the file unreadable.
