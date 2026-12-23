@@ -9,6 +9,7 @@ import json
 import sys
 import time
 import traceback
+import unittest
 import warnings
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -108,18 +109,12 @@ def _import_module_from_file(file_path: Path, root: Path) -> ModuleType:
     return module
 
 
-def _is_test_function(name: str, obj: object, patterns: list[str]) -> bool:
-    """Check if an object is a test function based on patterns."""
-    if not inspect.isfunction(obj):
-        return False
-    return any(fnmatch.fnmatch(name, p) for p in patterns)
-
-
-def _is_test_class(name: str, obj: object, patterns: list[str]) -> bool:
-    """Check if an object is a test class based on patterns."""
-    if not inspect.isclass(obj):
-        return False
-    return any(fnmatch.fnmatch(name, p) for p in patterns)
+def _matches_prefix_or_glob(name: str, patterns: list[str]) -> bool:
+    """Apply pytest's python_classes/python_functions rule (`_matches_prefix_or_glob_option` in _pytest/python.py)."""
+    return any(
+        name.startswith(pattern) or (any(char in pattern for char in "*?[") and fnmatch.fnmatch(name, pattern))
+        for pattern in patterns
+    )
 
 
 def _skip_info(obj: object) -> SkipInfo | None:
@@ -174,7 +169,7 @@ def _discover_tests_in_module(
     test_cases: list[TestCase] = []
 
     for name, obj in inspect.getmembers(module):
-        if _is_test_function(name, obj, python_functions):
+        if inspect.isfunction(obj) and _matches_prefix_or_glob(name, python_functions):
             func_obj: FunctionType = obj  # type: ignore[assignment]
             func_skip = _skip_info(func_obj)
 
@@ -189,9 +184,14 @@ def _discover_tests_in_module(
                 )
             )
 
-        elif _is_test_class(name, obj, python_classes):
+        elif inspect.isclass(obj) and (
+            _matches_prefix_or_glob(name, python_classes)
+            # Like pytest, run unittest classes whatever the patterns are. Collection lists only those named Test*.
+            or (issubclass(obj, unittest.TestCase) and name.startswith("Test"))
+        ):
             # obj is a class at this point
             class_obj: type = obj
+            method_patterns = ["test"] if issubclass(class_obj, unittest.TestCase) else python_functions
             class_skip = _skip_info(class_obj)
 
             # Walk MRO explicitly to discover inherited test methods
@@ -200,8 +200,8 @@ def _discover_tests_in_module(
                 for method_name in base_class.__dict__:
                     if method_name in seen_methods:
                         continue
-                    # Check if method matches any python_functions pattern
-                    if not any(fnmatch.fnmatch(method_name, p) for p in python_functions):
+                    # Check if method matches any pattern for this kind of class
+                    if not _matches_prefix_or_glob(method_name, method_patterns):
                         continue
                     method_obj: object = getattr(class_obj, method_name)
                     if not inspect.isfunction(method_obj):
