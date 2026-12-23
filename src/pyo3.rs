@@ -55,7 +55,11 @@ fn run_tests(py: Python, pytest_args: Option<Vec<String>>) -> i32 {
     };
 
     let config = read_pytest_config(&rootpath, &filtered_args);
-    let runner = PytestRunner::new(get_python_executable(py), config.pattern_args.clone(), &[]);
+    let runner = PytestRunner::new(
+        get_python_executable(py),
+        config.pattern_args.clone(),
+        vec![],
+    );
     let test_nodes =
         match collect_and_display(&rootpath, &config, &filtered_args, &mut std::io::sink()) {
             ControlFlow::Continue(collection) => collection.test_nodes,
@@ -134,58 +138,38 @@ fn main_cli_with_args(py: Python, argv: Vec<String>) {
     let python_executable = get_python_executable(py);
 
     let pytest_config = read_pytest_config(&rootpath, &args.files);
+    let env_vars = args.env_vars();
 
-    match args.runner {
+    let collection = collect_cli_tests(&rootpath, &pytest_config, &args);
+
+    let exit_code = match args.runner {
         Runner::Native => {
-            let collection = collect_cli_tests(&rootpath, &pytest_config, &args);
             let config = NativeRunnerConfig {
                 python_executable,
                 root_path: rootpath,
                 num_workers: worker_count,
                 discovery: pytest_config.discovery,
+                env_vars,
             };
-
             // Workers discover each module's tests themselves, so they get modules, not node IDs.
-            let exit_code = execute_native(&config, collection.modules);
-            std::process::exit(exit_code);
+            execute_native(&config, collection.modules)
         }
         Runner::Pytest => {
-            // Legacy pytest-based runner
-            let runner = PytestRunner::new(
-                python_executable,
-                pytest_config.pattern_args.clone(),
-                &args.env,
-            );
-
-            let collection = collect_cli_tests(&rootpath, &pytest_config, &args);
-
-            let exit_code =
-                if worker_count == NonZeroUsize::MIN || args.dist == DistributionMode::No {
-                    // Group tests by subproject
-                    let test_groups =
-                        subproject::group_tests_by_subproject(&rootpath, collection.test_nodes);
-
-                    let mut overall_exit_code = 0;
-
-                    for (subproject_root, tests) in test_groups {
-                        let code = runner.execute_tests(&subproject_root, &tests, &[]);
-                        if code != 0 {
-                            overall_exit_code = code;
-                        }
-                    }
-
-                    overall_exit_code
-                } else {
-                    runner.execute_tests_parallel(
-                        &rootpath,
-                        collection.test_nodes,
-                        worker_count,
-                        args.dist,
-                    )
-                };
-            std::process::exit(exit_code);
+            let runner = PytestRunner::new(python_executable, pytest_config.pattern_args, env_vars);
+            let tests = collection.test_nodes;
+            if worker_count == NonZeroUsize::MIN || args.dist == DistributionMode::No {
+                subproject::group_tests_by_subproject(&rootpath, tests)
+                    .iter()
+                    .map(|(directory, tests)| runner.execute_tests(directory, tests, &[]))
+                    .filter(|code| *code != 0)
+                    .last()
+                    .unwrap_or(0)
+            } else {
+                runner.execute_tests_parallel(&rootpath, tests, worker_count, args.dist)
+            }
         }
-    }
+    };
+    std::process::exit(exit_code);
 }
 
 #[pymodule]

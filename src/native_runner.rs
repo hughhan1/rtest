@@ -66,6 +66,7 @@ pub struct NativeRunnerConfig {
     pub root_path: PathBuf,
     pub num_workers: NonZeroUsize,
     pub discovery: TestDiscoveryConfig,
+    pub env_vars: Vec<(String, String)>,
 }
 
 fn parse_results_file(path: &Path) -> Result<Vec<TestResult>, String> {
@@ -175,6 +176,7 @@ fn run_worker(
     cmd.arg("--").args(files);
 
     let output = cmd
+        .envs(config.env_vars.iter().map(|(key, value)| (key, value)))
         .current_dir(&config.root_path)
         .output()
         .map_err(|e| format!("Worker {} failed to start: {}", worker_id, e))?;

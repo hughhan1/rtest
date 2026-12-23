@@ -14,12 +14,16 @@ pub struct PytestRunner {
 
 impl PytestRunner {
     /// Launch pytest through the Python interpreter `program`, with the arguments from
-    /// `PytestConfig::pattern_args` and with `KEY=VALUE` entries added to its environment.
-    pub fn new(program: String, pattern_args: Vec<String>, env_vars: &[String]) -> Self {
+    /// `PytestConfig::pattern_args` and with `env_vars` added to its environment.
+    pub fn new(
+        program: String,
+        pattern_args: Vec<String>,
+        env_vars: Vec<(String, String)>,
+    ) -> Self {
         Self {
             program,
             pattern_args,
-            env_vars: parse_env_vars(env_vars),
+            env_vars,
         }
     }
 
@@ -122,17 +126,4 @@ fn exit_code(status: ExitStatus, process: &str) -> i32 {
         eprintln!("{process} terminated: {status}");
         1
     })
-}
-
-fn parse_env_vars(env_vars: &[String]) -> Vec<(String, String)> {
-    env_vars
-        .iter()
-        .filter_map(|env_var| {
-            let parsed = env_var.split_once('=');
-            if parsed.is_none() {
-                eprintln!("Warning: Invalid environment variable format: {env_var}");
-            }
-            parsed.map(|(key, value)| (key.into(), value.into()))
-        })
-        .collect()
 }
