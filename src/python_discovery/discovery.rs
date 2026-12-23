@@ -4,7 +4,7 @@ use crate::collection::error::{CollectionError, CollectionResult, CollectionWarn
 use crate::python_discovery::cases::{CannotExpandReason, CasesExpansion};
 use crate::python_discovery::constant_resolver::ConstantResolver;
 use crate::python_discovery::module_resolver::ModuleResolver;
-use crate::python_discovery::pattern;
+use crate::python_discovery::pattern::NamePattern;
 use crate::python_discovery::semantic_analyzer::SemanticTestDiscovery;
 use ruff_python_parser::parse_module;
 use std::collections::HashMap;
@@ -50,8 +50,8 @@ pub(crate) fn require_pytest_collection(tests: &mut [TestInfo], reason: &str) {
 /// Configuration for test discovery
 #[derive(Debug, Clone)]
 pub struct TestDiscoveryConfig {
-    pub python_classes: Vec<String>,
-    pub python_functions: Vec<String>,
+    pub python_classes: Vec<NamePattern>,
+    pub python_functions: Vec<NamePattern>,
 }
 
 impl Default for TestDiscoveryConfig {
@@ -66,12 +66,16 @@ impl Default for TestDiscoveryConfig {
 impl TestDiscoveryConfig {
     /// Returns `true` if `name` matches any configured test function pattern.
     pub fn is_test_function(&self, name: &str) -> bool {
-        pattern::matches_any(&self.python_functions, name)
+        self.python_functions
+            .iter()
+            .any(|pattern| pattern.matches_prefix_or_glob(name))
     }
 
     /// Returns `true` if `name` matches any configured test class pattern.
     pub fn is_test_class(&self, name: &str) -> bool {
-        pattern::matches_any(&self.python_classes, name)
+        self.python_classes
+            .iter()
+            .any(|pattern| pattern.matches_prefix_or_glob(name))
     }
 }
 

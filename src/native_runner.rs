@@ -1,6 +1,6 @@
 //! Native test runner that executes tests via Python workers.
 
-use crate::collection::glob_match_any;
+use crate::python_discovery::{pattern::NamePattern, TestDiscoveryConfig};
 use serde::Deserialize;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -68,24 +68,7 @@ pub struct NativeRunnerConfig {
     pub python_executable: String,
     pub root_path: PathBuf,
     pub num_workers: NonZeroUsize,
-    pub python_files: Vec<String>,
-    pub python_classes: Vec<String>,
-    pub python_functions: Vec<String>,
-}
-
-/// Default pytest python_files patterns
-pub fn default_python_files() -> Vec<String> {
-    vec!["test_*.py".into(), "*_test.py".into()]
-}
-
-/// Default pytest python_classes patterns
-pub fn default_python_classes() -> Vec<String> {
-    vec!["Test*".into()]
-}
-
-/// Default pytest python_functions patterns
-pub fn default_python_functions() -> Vec<String> {
-    vec!["test*".into()]
+    pub discovery: TestDiscoveryConfig,
 }
 
 fn parse_results_file(path: &Path) -> Result<Vec<TestResult>, String> {
@@ -190,8 +173,7 @@ fn run_worker(
     root: &Path,
     output_file: &Path,
     files: &[PathBuf],
-    python_classes: &[String],
-    python_functions: &[String],
+    discovery: &TestDiscoveryConfig,
 ) -> Result<Vec<TestResult>, String> {
     let mut cmd = Command::new(python);
     cmd.arg("-m")
@@ -202,12 +184,10 @@ fn run_worker(
         .arg(output_file);
 
     for (flag, patterns) in [
-        ("--python-classes", python_classes),
-        ("--python-functions", python_functions),
+        ("--python-classes", &discovery.python_classes),
+        ("--python-functions", &discovery.python_functions),
     ] {
-        if !patterns.is_empty() {
-            cmd.arg(flag).args(patterns);
-        }
+        cmd.arg(flag).args(patterns.iter().map(NamePattern::as_str));
     }
 
     // Use -- to separate options from positional file arguments
@@ -261,19 +241,9 @@ pub fn execute_native(config: &NativeRunnerConfig, test_files: Vec<PathBuf>) -> 
         let output_file = temp_dir.path().join(format!("worker-{}.jsonl", i));
         let python = config.python_executable.clone();
         let root = config.root_path.clone();
-        let python_classes = config.python_classes.clone();
-        let python_functions = config.python_functions.clone();
-        let handle = thread::spawn(move || {
-            run_worker(
-                i,
-                &python,
-                &root,
-                &output_file,
-                &shard,
-                &python_classes,
-                &python_functions,
-            )
-        });
+        let discovery = config.discovery.clone();
+        let handle =
+            thread::spawn(move || run_worker(i, &python, &root, &output_file, &shard, &discovery));
         handles.push(handle);
     }
 
@@ -302,17 +272,15 @@ fn is_hidden_or_ignored(name: &str) -> bool {
 }
 
 /// Check if a file matches any of the python_files patterns
-fn is_test_file(path: &Path, patterns: &[String]) -> bool {
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-
+fn is_test_file(path: &Path, patterns: &[NamePattern]) -> bool {
     if path.extension().is_none_or(|ext| ext != "py") {
         return false;
     }
 
-    glob_match_any(patterns, file_name)
+    patterns.iter().any(|pattern| pattern.matches_path(path))
 }
 
-pub fn collect_test_files(root: &Path, paths: &[String], patterns: &[String]) -> Vec<PathBuf> {
+pub fn collect_test_files(root: &Path, paths: &[String], patterns: &[NamePattern]) -> Vec<PathBuf> {
     let search_paths = if paths.is_empty() {
         vec![root.to_path_buf()]
     } else {
