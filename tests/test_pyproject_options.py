@@ -233,3 +233,27 @@ def test_runners_execute_only_the_collected_files(args: list[str], runner: str) 
         assert collected_ids(result) == ["suite/test_in.py::test_in"]
         assert result.returncode == ExitCodeValues.OK, result.output
         assert "1 passed" in result.stdout, result.output
+
+
+@rtest.mark.cases("runner", ["native", "pytest"])
+def test_named_paths_are_exempt_from_the_patterns(runner: str) -> None:
+    passing, not_collected = "def test_one(): pass\n", "def test_one(): assert False\n"
+    files = {
+        "build/pyproject.toml": "",
+        "build/checks.py": passing,
+        "build/dist/test_dist.py": passing,
+        "build/dist/venv/test_venv.py": not_collected,
+        "build/dist/other.py": not_collected,
+        "build/test_root.py": passing,
+    }
+    with create_test_project(files) as project:
+        root = project / "build"
+        for args, expected in [
+            ([], ["test_root.py::test_one"]),
+            (["checks.py"], ["checks.py::test_one"]),
+            (["dist"], ["dist/test_dist.py::test_one"]),
+        ]:
+            result = run(root, "--runner", runner, *args)
+            assert collected_ids(result) == expected
+            assert result.returncode == ExitCodeValues.OK, result.output
+            assert "1 passed" in result.stdout, result.output
