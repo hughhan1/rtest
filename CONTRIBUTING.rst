@@ -48,7 +48,7 @@ Development Workflow
     uv run ruff check python/ tests/
     uv run ty check python/ tests/ scripts/
     cargo fmt
-    cargo clippy
+    cargo clippy --all-targets --features extension-module -- -D warnings
 
 6. Commit your changes using conventional commits::
 

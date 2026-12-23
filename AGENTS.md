@@ -33,7 +33,7 @@ uv run rtest tests/ --runner native -n auto       # Run tests in parallel
 ```bash
 # Rust (run before commit)
 cargo fmt
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --features extension-module -- -D warnings
 
 # Python (run before commit)
 uv run ruff format python/ tests/ scripts/
