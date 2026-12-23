@@ -435,14 +435,14 @@ impl ConstantResolver {
         let Some(loader) = &self.loader else {
             return;
         };
-        let loaded = match loader.resolve_and_load(module_path) {
-            Ok(parsed) => LoadedModule::from_module(
-                &parsed.module,
-                module_path,
-                parsed.path.ends_with("__init__.py"),
-            ),
-            Err(_) => return,
+        let Ok(Some(parsed)) = loader.resolve_and_load(module_path) else {
+            return;
         };
+        let loaded = LoadedModule::from_module(
+            &parsed.module,
+            module_path,
+            parsed.path.ends_with("__init__.py"),
+        );
         self.modules
             .borrow_mut()
             .insert(module_path.to_vec(), Rc::new(loaded));
