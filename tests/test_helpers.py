@@ -31,6 +31,21 @@ def create_test_project(files: dict[str, str]) -> Generator[Path]:
         yield project_path
 
 
+def run_project(files: dict[str, str], *args: str) -> RtestResult:
+    """Run rtest in a temporary project with the specified files.
+
+    Args:
+        files: Dictionary mapping file paths to their content
+        *args: Command line arguments for rtest
+
+    Returns:
+        RtestResult of the finished run
+    """
+    with create_test_project(files) as project_path:
+        # Keep pytest's output plain even when the shell sets FORCE_COLOR.
+        return run_rtest(["--env", "PY_COLORS=0", *args], cwd=str(project_path))
+
+
 def run_collection(
     project_path: Path,
     paths: list[str] | None = None,
