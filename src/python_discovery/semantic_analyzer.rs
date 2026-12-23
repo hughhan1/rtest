@@ -14,12 +14,9 @@ use std::rc::Rc;
 
 use crate::collection::error::{CollectionError, CollectionResult, CollectionWarning};
 use crate::python_discovery::{
-    cases::{
-        combine_and_expand_specs, parse_decorators_for_cases, parse_decorators_to_specs,
-        MethodCasesInfo,
-    },
+    cases::{combine_and_expand_specs, parse_decorators_to_specs, MethodCasesInfo},
     constant_resolver::ConstantResolver,
-    discovery::{collect_test_methods, require_pytest_collection, TestDiscoveryConfig, TestInfo},
+    discovery::{require_pytest_collection, TestDiscoveryConfig, TestInfo},
     module_resolver::ModuleResolver,
 };
 
@@ -38,10 +35,10 @@ struct ResolvedBaseClass {
 /// Stores method-level specs (not expanded) so they can be combined with
 /// child class decorators during inheritance.
 #[derive(Debug, Clone)]
-pub(crate) struct TestMethodInfo {
-    pub(crate) name: String,
+struct TestMethodInfo {
+    name: String,
     /// Method-level decorator specs (not yet combined with class decorators)
-    pub(crate) method_specs: MethodCasesInfo,
+    method_specs: MethodCasesInfo,
 }
 
 /// What a name in a class body is bound to
@@ -165,12 +162,11 @@ impl<'a> SemanticTestDiscovery<'a> {
                 if self.config.is_test_function(func.name.as_str())
                     && function_member(func) == Member::Function
                 {
-                    let cases_expansion =
-                        parse_decorators_for_cases(&func.decorator_list, &resolver, None);
+                    let specs = parse_decorators_to_specs(&func.decorator_list, &resolver, None);
                     all_tests.push(TestInfo {
                         name: func.name.to_string(),
                         class_name: None,
-                        cases_expansion,
+                        cases_expansion: combine_and_expand_specs(&Ok(vec![]), &specs),
                     });
                 }
             }
@@ -281,8 +277,9 @@ impl<'a> SemanticTestDiscovery<'a> {
             })
         };
         let (test_flag, members) = class_members(class_def);
-        let mut test_methods = collect_test_methods(class_def, self.config, resolver);
-        test_methods.retain(|method| members.get(method.name.as_str()) != Some(&Member::Other));
+        let specs = |decorators| {
+            parse_decorators_to_specs(decorators, resolver, Some(class_def.name.as_str()))
+        };
         Some(TestClassInfo {
             start: class_def.start(),
             is_abc: class_def
@@ -294,13 +291,19 @@ impl<'a> SemanticTestDiscovery<'a> {
                     .iter()
                     .any(|keyword| is_from_abc(&keyword.value, "ABCMeta")),
             test_flag,
-            test_methods,
+            test_methods: class_def
+                .body
+                .iter()
+                .filter_map(Stmt::as_function_def_stmt)
+                .filter(|func| self.config.is_test_function(&func.name))
+                .filter(|func| members.get(&func.name.id) != Some(&Member::Other))
+                .map(|func| TestMethodInfo {
+                    name: func.name.to_string(),
+                    method_specs: specs(&func.decorator_list),
+                })
+                .collect(),
             members,
-            class_specs: parse_decorators_to_specs(
-                &class_def.decorator_list,
-                resolver,
-                Some(class_def.name.as_str()),
-            ),
+            class_specs: specs(&class_def.decorator_list),
             base_classes: class_def.bases().iter().map(resolve).collect(),
         })
     }
