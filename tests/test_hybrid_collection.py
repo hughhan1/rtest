@@ -134,6 +134,72 @@ def test_hybrid_collection_matches_pytest() -> None:
                 pytestmark = pytest.mark.parametrize("value", [1, 2])
                 def test_item(self, value): pass
         """,
+        "test_static_ids.py": r"""
+            import pytest
+            import pytest as pt
+            from enum import Enum
+            from pytest import mark, param
+
+            class Color(Enum):
+                RED = 1
+                GREEN = 2
+
+            @pytest.mark.parametrize("x", [True, False])
+            class TestClassLevel:  # issue #133
+                def test_foo(self, x): pass
+                def test_bar(self, x): pass
+            @pytest.mark.parametrize("a", [1, 2])
+            @pytest.mark.parametrize("b", [3, 4])
+            class TestStackedClassLevel:
+                def test_multi(self, a, b): pass
+            class TestParent:
+                def test_inherited(self, x): pass
+            @pytest.mark.parametrize("x", [1, 2])
+            class TestChild(TestParent): pass
+
+            @pytest.mark.parametrize("flag,text", [(True, '"\\u2603"'), (False, '"\u2603"')])
+            def test_unicode_escape(flag, text): pass  # issue #124
+            @pytest.mark.parametrize("memo", ["Ñoño"])
+            def test_non_ascii(memo): pass
+            @pytest.mark.parametrize("content", [b"id,amount\n1,100"])
+            def test_bytes(content): pass
+            @pytest.mark.parametrize("first_name", ["", "bob"])
+            def test_empty_string(first_name): pass
+            @pytest.mark.parametrize("rate", [0.0, 1.0])
+            def test_whole_float(rate): pass
+            @pytest.mark.parametrize(
+                "value", [1e-6, 1e-5, 1e-4, 1e15, 1e16, 1e20, -0.0, 0.9999999999999999, 1053923050111846.2]
+            )
+            def test_float_repr(value): pass
+
+            @pytest.mark.parametrize("config", [{"nested": {"key": 1}}, {"nested": {"key": 2}}])
+            def test_nested_dict(config): pass  # issue #134
+            @pytest.mark.parametrize("items", [{1, 2}, {3, 4, 5}])
+            def test_set(items): pass
+            @pytest.mark.parametrize("items", [[1, 2], [3, 4]])
+            def test_list(items): pass
+            @pytest.mark.parametrize("sids", [[], ["WFLD-missing"]])
+            def test_empty_list(sids): pass
+            @pytest.mark.parametrize("colors, num, queried", [([Color.RED], 2, 2), ([Color.RED, Color.RED], 3, 3)])
+            def test_enum_list_in_row(colors, num, queried): pass
+            @pytest.mark.parametrize("offset, limit, expected", [(100, 25, (0, 100, 25, False, None))])
+            def test_tuple_in_row(offset, limit, expected): pass
+            @pytest.mark.parametrize(("action",), [["deactivate"], ("delete",)])
+            def test_unpacked_single_argument(action): pass
+            @pytest.mark.parametrize("flag", [(True,), (False,)])
+            def test_tuple_for_single_argument(flag): pass
+
+            COLORS = [Color.RED, Color.GREEN]
+            @pytest.mark.parametrize("color", COLORS)
+            def test_named_enum_list(color): pass
+            CASE_ID = "one"
+            @mark.parametrize("x", [param(1, id=CASE_ID), param(2, id="two")])
+            def test_param_ids(x): pass
+            @pt.mark.parametrize("x", [pt.param(10, id="ten"), pt.param(20, id=None)])
+            def test_param_without_id(x): pass
+            @pt.mark.parametrize("x", [1, 2], ids=("one", "two"))
+            def test_tuple_of_ids(x): pass
+        """,
     }
     with create_test_project({name: textwrap.dedent(source) for name, source in files.items()}) as root:
         test_files = [name for name in files if Path(name).name.startswith("test_")]
@@ -145,12 +211,13 @@ def test_hybrid_collection_matches_pytest() -> None:
             normalize_nodeid(line.removeprefix("rtest-cannot-expand: ")) for line in report.read_text().splitlines()
         }
         fallback = {nodeid.split("::", 1)[0] for nodeid in reported}
-        assert fallback == set(test_files) - {"test_static.py"}
+        assert fallback == set(test_files) - {"test_static.py", "test_static_ids.py"}
         collected = [normalize_nodeid(line) for line in extract_test_lines(result.output_lines)]
         assert reported == {nodeid for nodeid in collected if nodeid.split("::", 1)[0] in fallback}
         static = [nodeid for nodeid in collected if nodeid not in reported]
         hybrid = static + pytest_collect(root, sorted(fallback))
-        assert sorted(hybrid) == sorted(pytest_collect(root, test_files))
+        expected = pytest_collect(root, test_files)
+        assert sorted(hybrid) == sorted(expected), sorted(set(hybrid) ^ set(expected))
         # Compare multisets: pytest 7 itself can emit duplicates for colliding explicit IDs.
 
 
