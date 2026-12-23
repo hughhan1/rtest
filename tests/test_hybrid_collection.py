@@ -151,6 +151,48 @@ def test_hybrid_collection_matches_pytest() -> None:
         # Compare multisets: pytest 7 itself can emit duplicates for colliding explicit IDs.
 
 
+def test_definitions_that_pytest_does_not_collect_are_left_out() -> None:
+    """pytest runs nothing at all when it receives the node ID of a test that it does not collect."""
+    source = """
+        import pytest
+        from dataclasses import dataclass
+
+        @pytest.fixture
+        def test_fixture(): return 1
+        def test_uses_fixture(test_fixture): pass
+
+        class TestReplaced:
+            def test_replaced(self): pass
+        class TestReplaced:
+            def test_kept(self): pass
+
+        class TestDisabled:
+            __test__ = False
+            def test_shared(self): pass
+        class TestStillDisabled(TestDisabled): pass
+        class TestEnabled(TestDisabled): __test__ = True
+        class TestDecidedAtRuntime(TestDisabled): __test__ = hasattr(pytest, "fixture")
+        class TestDisabledLater(TestEnabled): pass
+        TestDisabledLater.__test__ = False
+
+        class Checks:
+            __test__ = False
+            def __init_subclass__(cls): cls.__test__ = True
+            def test_check(self): pass
+        class TestDeleted(Checks): pass
+        class TestChecks(TestDeleted): pass
+        del TestDeleted
+        class TestMarker(Checks): test_check = pytest.mark.skip(reason="not a function")
+        @dataclass
+        class TestData(Checks): value: int = 0
+        class TestNew(Checks):
+            def __new__(cls): return super().__new__(cls)
+    """
+    with create_test_project({"test_names.py": textwrap.dedent(source)}) as root:
+        collected = extract_test_lines(collect(root).output_lines)
+        assert collected == pytest_collect(root, ["test_names.py"])
+
+
 def test_cannot_expand_report_destinations_and_lifecycle() -> None:
     files = {
         "test_dynamic.py": "import pytest\n@pytest.mark.parametrize('x', range(2))\ndef test_collected(x): pass\n",
