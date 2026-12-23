@@ -160,8 +160,15 @@ mod tests {
 
     #[test]
     fn test_cli_parsing_with_dist() {
-        let args = Args::parse_from(["rtest", "--dist", "loadscope"]);
-        assert_eq!(args.dist, DistributionMode::LoadScope);
+        for (value, mode) in [
+            ("load", DistributionMode::Load),
+            ("loadscope", DistributionMode::LoadScope),
+            ("loadfile", DistributionMode::LoadFile),
+            ("worksteal", DistributionMode::WorkSteal),
+            ("no", DistributionMode::No),
+        ] {
+            assert_eq!(Args::parse_from(["rtest", "--dist", value]).dist, mode);
+        }
     }
 
     #[test]
