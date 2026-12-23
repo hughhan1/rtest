@@ -208,3 +208,28 @@ def test_path_arguments_use_the_closest_configuration(args: list[str], expected:
         assert collected_ids(result) == expected
         assert result.returncode == ExitCodeValues.OK, result.output
         assert "1 passed" in result.stdout, result.output
+
+
+@rtest.mark.cases("runner", ["native", "pytest"])
+@rtest.mark.cases(
+    "args",
+    [[], ["suite"], ["suite", "suite/test_in.py"], ["suite/conftest.py", "suite/test_in.py"]],
+    ids=["testpaths", "directory", "overlapping", "conftest"],
+)
+def test_runners_execute_only_the_collected_files(args: list[str], runner: str) -> None:
+    not_collected = "def test_not_collected(): assert False\n"
+    files = {
+        "pyproject.toml": '[tool.pytest.ini_options]\ntestpaths = ["suite"]\n',
+        "suite/conftest.py": "from .helpers import data\n",
+        "suite/helpers.py": "data = 1\n",
+        "suite/__init__.py": "",
+        "suite/test_in.py": "def test_in(): pass\n",
+        "suite/build/test_build.py": not_collected,
+        "suite/venv/test_vendored.py": not_collected,
+        "test_outside.py": not_collected,
+    }
+    with create_test_project(files) as root:
+        result = run(root, "--runner", runner, *args)
+        assert collected_ids(result) == ["suite/test_in.py::test_in"]
+        assert result.returncode == ExitCodeValues.OK, result.output
+        assert "1 passed" in result.stdout, result.output
