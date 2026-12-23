@@ -28,12 +28,7 @@ impl PytestRunner {
         }
     }
 
-    fn command(
-        &self,
-        working_dir: &Path,
-        test_nodes: &[String],
-        pytest_args: &[String],
-    ) -> Command {
+    fn command(&self, working_dir: &Path, test_nodes: &[String]) -> Command {
         let mut command = Command::new(&self.program);
         command
             .args(["-m", "pytest"])
@@ -44,19 +39,13 @@ impl PytestRunner {
             // protected system directories on Windows.
             .arg("--rootdir")
             .arg(working_dir)
-            .args(test_nodes)
-            .args(pytest_args);
+            .args(test_nodes);
         command
     }
 
     /// Run the tests in one pytest process that writes straight to this process's output.
-    pub fn execute_tests(
-        &self,
-        working_dir: &Path,
-        test_nodes: &[String],
-        pytest_args: &[String],
-    ) -> i32 {
-        match self.command(working_dir, test_nodes, pytest_args).status() {
+    pub fn execute_tests(&self, working_dir: &Path, test_nodes: &[String]) -> i32 {
+        match self.command(working_dir, test_nodes).status() {
             Ok(status) => exit_code(status, "Pytest process"),
             Err(error) => {
                 eprintln!("Failed to execute pytest command: {error}");
@@ -89,7 +78,7 @@ impl PytestRunner {
             let workers: Vec<_> = batches
                 .iter()
                 .map(|(directory, tests)| {
-                    scope.spawn(move || self.command(directory, tests, &[]).output())
+                    scope.spawn(move || self.command(directory, tests).output())
                 })
                 .collect();
             workers.into_iter().map(|worker| worker.join()).collect()
