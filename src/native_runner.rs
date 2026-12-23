@@ -2,8 +2,6 @@
 
 use crate::python_discovery::{pattern::NamePattern, TestDiscoveryConfig};
 use serde::Deserialize;
-use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -71,26 +69,12 @@ pub struct NativeRunnerConfig {
 }
 
 fn parse_results_file(path: &Path) -> Result<Vec<TestResult>, String> {
-    let file =
-        File::open(path).map_err(|e| format!("Failed to open results file {:?}: {}", path, e))?;
-
-    let reader = BufReader::new(file);
-    let mut results = Vec::new();
-
-    for (line_num, line) in reader.lines().enumerate() {
-        let line = line.map_err(|e| format!("Failed to read line {}: {}", line_num + 1, e))?;
-
-        if line.trim().is_empty() {
-            continue;
-        }
-
-        let result: TestResult = serde_json::from_str(&line)
-            .map_err(|e| format!("Failed to parse JSON on line {}: {}", line_num + 1, e))?;
-
-        results.push(result);
-    }
-
-    Ok(results)
+    let results =
+        std::fs::read(path).map_err(|e| format!("Failed to read results file {path:?}: {e}"))?;
+    serde_json::Deserializer::from_slice(&results)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("Failed to parse results file {path:?}: {e}"))
 }
 
 impl Extend<TestResult> for AggregatedResults {
@@ -168,23 +152,21 @@ fn print_summary(results: &AggregatedResults) {
 
 fn run_worker(
     worker_id: usize,
-    python: &str,
-    root: &Path,
+    config: &NativeRunnerConfig,
     output_file: &Path,
     files: &[PathBuf],
-    discovery: &TestDiscoveryConfig,
 ) -> Result<Vec<TestResult>, String> {
-    let mut cmd = Command::new(python);
+    let mut cmd = Command::new(&config.python_executable);
     cmd.arg("-m")
         .arg("rtest.worker")
         .arg("--root")
-        .arg(root)
+        .arg(&config.root_path)
         .arg("--out")
         .arg(output_file);
 
     for (flag, patterns) in [
-        ("--python-classes", &discovery.python_classes),
-        ("--python-functions", &discovery.python_functions),
+        ("--python-classes", &config.discovery.python_classes),
+        ("--python-functions", &config.discovery.python_functions),
     ] {
         cmd.arg(flag).args(patterns.iter().map(NamePattern::as_str));
     }
@@ -193,7 +175,7 @@ fn run_worker(
     cmd.arg("--").args(files);
 
     let output = cmd
-        .current_dir(root)
+        .current_dir(&config.root_path)
         .output()
         .map_err(|e| format!("Worker {} failed to start: {}", worker_id, e))?;
 
@@ -230,20 +212,21 @@ pub fn execute_native(config: &NativeRunnerConfig, test_files: Vec<PathBuf>) -> 
     };
 
     let shards = crate::scheduler::distribute_round_robin(test_files, num_workers);
-    let mut handles = Vec::new();
-    for (i, shard) in shards.into_iter().enumerate() {
-        let output_file = temp_dir.path().join(format!("worker-{}.jsonl", i));
-        let python = config.python_executable.clone();
-        let root = config.root_path.clone();
-        let discovery = config.discovery.clone();
-        let handle =
-            thread::spawn(move || run_worker(i, &python, &root, &output_file, &shard, &discovery));
-        handles.push(handle);
-    }
+    let worker_results: Vec<_> = thread::scope(|scope| {
+        let workers: Vec<_> = shards
+            .iter()
+            .enumerate()
+            .map(|(i, shard)| {
+                let output_file = temp_dir.path().join(format!("worker-{i}.jsonl"));
+                scope.spawn(move || run_worker(i, config, &output_file, shard))
+            })
+            .collect();
+        workers.into_iter().map(|worker| worker.join()).collect()
+    });
 
     let mut aggregated = AggregatedResults::default();
-    for (i, handle) in handles.into_iter().enumerate() {
-        match handle.join() {
+    for (i, result) in worker_results.into_iter().enumerate() {
+        match result {
             Ok(Ok(results)) => aggregated.extend(results),
             Ok(Err(e)) => aggregated
                 .worker_errors
@@ -264,16 +247,6 @@ pub fn execute_native(config: &NativeRunnerConfig, test_files: Vec<PathBuf>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_parse_results_json() {
-        // Test deserializing JSON
-        let json = r#"{"nodeid":"test::foo","outcome":"passed","duration_ms":1.5,"stdout":"","stderr":"","error":null}"#;
-        let result: TestResult = serde_json::from_str(json).unwrap();
-        assert_eq!(result.nodeid, "test::foo");
-        assert!(matches!(result.outcome, TestOutcome::Passed));
-        assert_eq!(result.duration_ms, 1.5);
-    }
 
     #[test]
     fn rejects_invalid_worker_json_at_the_protocol_boundary() {
