@@ -173,8 +173,12 @@ impl<'a> SemanticTestDiscovery<'a> {
         }
 
         // Collect test methods from classes
+        let (mut line, mut counted) = (1, 0);
         for (class_def, info) in classes {
-            all_tests.extend(self.collect_class_tests(class_def, &info)?);
+            let start = class_def.start().to_usize();
+            line += source[counted..start].matches('\n').count();
+            counted = start;
+            all_tests.extend(self.collect_class_tests(class_def, &info, line)?);
         }
 
         if self.runtime_parameters || resolver.has_runtime_parameters() {
@@ -313,6 +317,7 @@ impl<'a> SemanticTestDiscovery<'a> {
         &mut self,
         class_def: &StmtClassDef,
         info: &TestClassInfo,
+        line: usize,
     ) -> CollectionResult<Vec<TestInfo>> {
         let class_name = class_def.name.as_str();
 
@@ -344,7 +349,7 @@ impl<'a> SemanticTestDiscovery<'a> {
             // Add warning about skipped class
             let warning = CollectionWarning {
                 file_path: self.path.to_string_lossy().into_owned(),
-                line: class_def.range().start().to_u32() as usize + 1, // Convert 0-based to 1-based
+                line,
                 message: format!(
                     "cannot collect test class '{class_name}' because it has a {constructor} constructor"
                 ),
