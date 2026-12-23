@@ -1,7 +1,7 @@
 //! Semantic analysis for test discovery with import resolution.
 
 use ruff_python_ast::{
-    helpers::{map_callable, map_subscript},
+    helpers::{any_over_body, map_callable, map_subscript},
     name::{Name, UnqualifiedName},
     Expr, ModModule, Stmt, StmtAnnAssign, StmtClassDef, StmtFunctionDef,
 };
@@ -16,7 +16,7 @@ use crate::collection::error::{CollectionError, CollectionResult, CollectionWarn
 use crate::python_discovery::{
     cases::{combine_and_expand_specs, parse_decorators_to_specs, MethodCasesInfo},
     constant_resolver::ConstantResolver,
-    discovery::{require_pytest_collection, TestDiscoveryConfig, TestInfo},
+    discovery::{require_pytest_collection, DiscoveredModule, TestDiscoveryConfig, TestInfo},
     module_resolver::ModuleResolver,
 };
 
@@ -110,6 +110,7 @@ pub(crate) struct SemanticTestDiscovery<'a> {
     /// Warnings collected during discovery
     warnings: Vec<CollectionWarning>,
     runtime_parameters: bool,
+    can_skip: bool,
 }
 
 impl<'a> SemanticTestDiscovery<'a> {
@@ -126,6 +127,7 @@ impl<'a> SemanticTestDiscovery<'a> {
             loaded_modules: HashSet::new(),
             warnings: Vec::new(),
             runtime_parameters: false,
+            can_skip: false,
         }
     }
 
@@ -134,7 +136,7 @@ impl<'a> SemanticTestDiscovery<'a> {
         mut self,
         source: &str,
         module_path: &[String],
-    ) -> CollectionResult<(Vec<TestInfo>, Vec<CollectionWarning>)> {
+    ) -> CollectionResult<DiscoveredModule> {
         // Parse the module
         let parsed = parse_module(source).map_err(|e| {
             CollectionError::ParseError(format!("Failed to parse {}: {:?}", self.path.display(), e))
@@ -184,7 +186,11 @@ impl<'a> SemanticTestDiscovery<'a> {
             );
         }
 
-        Ok((all_tests, self.warnings))
+        Ok(DiscoveredModule {
+            tests: all_tests,
+            warnings: self.warnings,
+            can_skip: self.can_skip || can_skip(&ast_module),
+        })
     }
 
     /// Collect test classes in the current module, caching them and the local classes they inherit from
@@ -522,6 +528,7 @@ impl<'a> SemanticTestDiscovery<'a> {
                     &parsed_module.path,
                 );
                 self.runtime_parameters |= external_resolver.has_runtime_parameters();
+                self.can_skip |= can_skip(&parsed_module.module);
 
                 // Extract test class information without storing the module. Any class in it might be
                 // used as a base class, whether or not it matches the test patterns.
@@ -660,6 +667,24 @@ fn can_be_true(value: &Expr) -> bool {
     value
         .as_boolean_literal_expr()
         .is_none_or(|flag| flag.value)
+}
+
+/// Whether a top-level statement calls `pytest.importorskip`, passes `allow_module_level` to `pytest.skip`
+/// or names unittest's `SkipTest`.
+fn can_skip(module: &ModModule) -> bool {
+    let is_skip = |name: &str| matches!(name, "importorskip" | "SkipTest");
+    module
+        .body
+        .iter()
+        .filter(|stmt| !matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)))
+        .any(|stmt| {
+            any_over_body(std::slice::from_ref(stmt), |expr| match expr {
+                Expr::Name(name) => is_skip(&name.id),
+                Expr::Attribute(attribute) => is_skip(&attribute.attr),
+                Expr::Call(call) => call.arguments.find_keyword("allow_module_level").is_some(),
+                _ => false,
+            })
+        })
 }
 
 /// Whether a class, given with its bases in resolution order, leaves an abstract method open.

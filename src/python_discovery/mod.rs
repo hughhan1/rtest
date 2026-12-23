@@ -13,5 +13,5 @@ mod semantic_analyzer;
 
 // Re-export public API
 pub use cases::{format_cannot_expand_warning, CannotExpandReason, CasesExpansion};
-pub(crate) use discovery::DiscoveryCache;
 pub use discovery::{discover_tests_with_inheritance, TestDiscoveryConfig, TestInfo};
+pub(crate) use discovery::{DiscoveredModule, DiscoveryCache};
