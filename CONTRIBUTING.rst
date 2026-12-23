@@ -37,7 +37,7 @@ Development Workflow
 
 3. Run tests to ensure everything works::
 
-    uv run pytest tests/
+    uv run rtest tests/ --runner native
     cargo test
 
 4. Make your changes following our coding standards
@@ -46,7 +46,7 @@ Development Workflow
 
     uv run ruff format python/ tests/
     uv run ruff check python/ tests/
-    uv run mypy python/
+    uv run ty check python/ tests/ scripts/
     cargo fmt
     cargo clippy
 
@@ -59,12 +59,12 @@ Development Workflow
 Commit Messages
 --------------
 
-We use `Conventional Commits <https://www.conventionalcommits.org/>`_ for automated versioning:
+We use `Conventional Commits <https://www.conventionalcommits.org/>`_:
 
-- ``feat: add new feature`` → minor version bump
-- ``fix: resolve bug`` → patch version bump  
-- ``feat!: breaking change`` → major version bump
-- ``docs: update documentation`` → no version bump
+- ``feat: add new feature``
+- ``fix: resolve bug``
+- ``feat!: breaking change``
+- ``docs: update documentation``
 
 Common types: ``feat``, ``fix``, ``docs``, ``style``, ``refactor``, ``test``, ``chore``
 
@@ -74,7 +74,7 @@ Testing
 Run the full test suite::
 
     # Python tests
-    uv run pytest tests/ -v
+    uv run rtest tests/ --runner native
     
     # Rust tests
     cargo test
@@ -90,45 +90,20 @@ Release Process
 
 *This section is for maintainers only.*
 
-Overview
-~~~~~~~~
+1. Set the new version and add its ``CHANGELOG.md`` section, following ``.claude/skills/release/SKILL.md``
 
-rtest uses automated semantic versioning with ``python-semantic-release``. Releases are triggered by conventional commits and published automatically to PyPI.
+2. Commit the release, then push it with its tag::
 
-Setup Requirements
-~~~~~~~~~~~~~~~~~~
+    git commit -am "chore: release vX.Y.Z"
+    git tag vX.Y.Z
+    git push origin main --tags
 
-Repository secrets (Settings → Secrets and variables → Actions):
-
-- ``PYPI_API_TOKEN``: From `PyPI Account Settings <https://pypi.org/manage/account/token/>`_
-- ``TEST_PYPI_API_TOKEN``: From `TestPyPI Account Settings <https://test.pypi.org/manage/account/token/>`_
-
-Branch Workflow
-~~~~~~~~~~~~~~~
-
-- ``main`` branch: Production releases → PyPI
-
-Releases
-~~~~~~~~~~~~~~~~~~~
-
-1. Merge to main::
-
-    git checkout main
-    git merge develop
-    git push origin main
-
-2. Release happens automatically:
-   - Version bumped in ``pyproject.toml``
-   - Changelog updated
-   - Git tag created
-   - GitHub release published
-   - Multi-platform wheels built
-   - Package published to PyPI
+The ``v*`` tag starts ``.github/workflows/release.yml``, which builds the wheels and the source distribution, publishes
+them to PyPI through trusted publishing, and creates the GitHub release with generated notes. The same workflow can be
+started by hand for an existing tag.
 
 Troubleshooting
 ~~~~~~~~~~~~~~~
-
-**"No version to release"**: Ensure commits follow conventional format
 
 **Build failures**: Check Rust toolchain and Python environment::
 
@@ -136,16 +111,13 @@ Troubleshooting
     cargo check
     uv run maturin build --release
 
-**Upload failures**: Check for existing versions::
-
-    uv pip index versions rtest
-    uv pip index versions --index-url https://test.pypi.org/simple/ rtest
+**"File already exists" on upload**: PyPI already has that version. Check that every file listed in the release skill was
+bumped.
 
 Community
 ---------
 
 - **Issues**: Report bugs and request features on GitHub
-- **Discussions**: Join conversations in GitHub Discussions
 - **Security**: Report security issues privately via GitHub Security tab
 
 Code of Conduct

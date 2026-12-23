@@ -72,7 +72,7 @@ For compatibility, `@pytest.mark.parametrize` and `@pytest.mark.skip` decorators
 - **Fixtures** - `@rtest.fixture` with function/class/module scopes and dependency resolution
 - **conftest.py support** - Fixture discovery across directory hierarchy
 - **Distribution modes** - Group tests by module/class, optimized scheduling algorithms
-- **Built-in assertions** - `rtest.raises()` and other assertion helpers
+- **Built-in assertions** - Assertion helpers beyond `rtest.raises()`
 - **Additional markers** - `@rtest.mark.xfail`, `@rtest.mark.skipif`
 - **Test selection** - `-k` expression filtering, `--last-failed`, `--failed-first`
 - **Better error formatting** - Rich diffs, colorized output, traceback filtering
@@ -165,12 +165,12 @@ This is a limitation of pytest-xdist's inter-process communication, which cannot
 pass when run without parallelization (`--runner pytest` without `-n`). See
 [#116](https://github.com/hughhan1/rtest/issues/116) for details.
 
-### Collection Failures on Complex Codebases
+### Failures on Complex Codebases
 
 Some projects with complex runtime behavior (e.g., extensive use of plugins, dynamic imports, or metaclass-heavy
-patterns) may fail during `rtest` collection despite working correctly with `pytest`. For example, the
-[pydantic](https://github.com/pydantic/pydantic) repository encounters errors when collected by `rtest`. See
-[#55](https://github.com/hughhan1/rtest/issues/55) for details.
+patterns) may fail to collect or run with `rtest` despite working correctly with `pytest`. For example, `rtest` collects
+the [pydantic](https://github.com/pydantic/pydantic) repository, but some of its plugin tests have failed when run
+through `rtest`. See [#55](https://github.com/hughhan1/rtest/issues/55) for details.
 
 ## Contributing
 
