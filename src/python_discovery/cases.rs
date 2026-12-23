@@ -668,36 +668,20 @@ fn python_str_float(f: f64) -> String {
     s
 }
 
-/// Escape a string for use in test IDs.
-///
-/// Escapes backslashes, control characters, and non-ASCII characters.
+/// Escape a string for use in test IDs like Python's `str.encode("unicode_escape")`, which pytest uses.
 fn ascii_escape_string(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
+    let mut escaped = String::with_capacity(s.len());
     for c in s.chars() {
+        let code = u32::from(c);
         match c {
-            '\\' => result.push_str("\\\\"),
-            '\n' => result.push_str("\\n"),
-            '\r' => result.push_str("\\r"),
-            '\t' => result.push_str("\\t"),
-            c if c.is_ascii_control() => {
-                result.push_str(&format!("\\x{:02x}", c as u32));
-            }
-            c if c.is_ascii() => result.push(c),
-            c => {
-                // Match Python `str.encode("unicode_escape")` / pytest `ascii_escaped`:
-                // latin-1 is `\xHH`, BMP `\uXXXX`, supplementary `\UXXXXXXXX`.
-                let code = c as u32;
-                if code <= 0xFF {
-                    result.push_str(&format!("\\x{:02x}", code));
-                } else if code <= 0xFFFF {
-                    result.push_str(&format!("\\u{:04x}", code));
-                } else {
-                    result.push_str(&format!("\\U{:08x}", code));
-                }
-            }
+            '\\' | '\n' | '\r' | '\t' => escaped.extend(c.escape_default()),
+            ' '..='~' => escaped.push(c),
+            _ if code <= 0xFF => escaped += &format!("\\x{code:02x}"),
+            _ if code <= 0xFFFF => escaped += &format!("\\u{code:04x}"),
+            _ => escaped += &format!("\\U{code:08x}"),
         }
     }
-    result
+    escaped
 }
 
 /// Expand cases specs into individual test cases using cartesian product.

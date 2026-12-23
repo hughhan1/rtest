@@ -8,7 +8,7 @@ use crate::python_discovery::pattern::NamePattern;
 use crate::python_discovery::semantic_analyzer::SemanticTestDiscovery;
 use ruff_python_parser::parse_module;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Information about a discovered test
 #[derive(Debug, Clone)]
@@ -152,32 +152,15 @@ impl DiscoveryCache {
     }
 }
 
-/// Convert a file path to a module path
+/// The dotted module name of a file below the root. A package's `__init__.py` has the package's name.
 fn path_to_module_path(file_path: &Path, root_path: &Path) -> Vec<String> {
     let relative = file_path.strip_prefix(root_path).unwrap_or(file_path);
-    let last_component = relative.components().next_back();
-
-    let mut parts = Vec::new();
-
-    for component in relative.components() {
-        if let std::path::Component::Normal(name) = component {
-            let name_str = name.to_string_lossy();
-
-            // Strip .py extension from the last component
-            if Some(component) == last_component {
-                if name_str != "__init__.py" {
-                    parts.push(
-                        name_str
-                            .strip_suffix(".py")
-                            .unwrap_or(&name_str)
-                            .to_string(),
-                    );
-                }
-            } else {
-                parts.push(name_str.to_string());
-            }
-        }
-    }
-
+    let mut parts: Vec<_> = relative
+        .with_extension("")
+        .components()
+        .filter(|part| matches!(part, Component::Normal(_)))
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.pop_if(|name| name == "__init__");
     parts
 }
