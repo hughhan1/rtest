@@ -27,7 +27,7 @@ pub enum Runner {
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 pub struct Args {
-    /// Environment variables to set for pytest (e.g., 'KEY=VALUE')
+    /// Environment variables to set for the tests (e.g., 'KEY=VALUE')
     #[arg(long, short)]
     pub env: Vec<String>,
 
@@ -70,6 +70,20 @@ impl Args {
             "none" => Ok(Box::new(io::sink())),
             path => Ok(Box::new(std::fs::File::create(path)?)),
         }
+    }
+
+    /// Split the `KEY=VALUE` entries, warning about and skipping any other.
+    pub(crate) fn env_vars(&self) -> Vec<(String, String)> {
+        self.env
+            .iter()
+            .filter_map(|env_var| {
+                let parsed = env_var.split_once('=');
+                if parsed.is_none() {
+                    eprintln!("Warning: Invalid environment variable format: {env_var}");
+                }
+                parsed.map(|(key, value)| (key.into(), value.into()))
+            })
+            .collect()
     }
 }
 
