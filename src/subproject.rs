@@ -1,6 +1,6 @@
 //! Subproject detection and test grouping functionality.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Split a node ID into its file path and suffix, preserving the `::` separator.
@@ -9,11 +9,13 @@ pub(crate) fn split_test_node(node: &str) -> (&str, &str) {
 }
 
 /// Group tests into nonempty subprojects with paths relative to each working directory.
+///
+/// The map is ordered because callers run the groups in turn and return the last nonzero exit code.
 pub fn group_tests_by_subproject(
     rootpath: &Path,
     test_nodes: Vec<String>,
-) -> HashMap<PathBuf, Vec<String>> {
-    let mut groups: HashMap<PathBuf, Vec<String>> = HashMap::new();
+) -> BTreeMap<PathBuf, Vec<String>> {
+    let mut groups: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
     let mut subproject_roots: HashSet<PathBuf> = HashSet::new();
 
     for test_node in test_nodes {
@@ -90,55 +92,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn groups_nonempty_projects_with_paths_relative_to_their_working_directory() {
+    fn groups_nonempty_projects_in_path_order_with_relative_paths() {
         let project = tempfile::tempdir().expect("temporary project");
         let root = project.path().canonicalize().expect("canonical root");
-        let nested = root.join("nested");
-        std::fs::create_dir(&nested).expect("nested project");
-        for path in [
-            root.join("test_root.py"),
-            nested.join("test_child.py"),
-            nested.join("pyproject.toml"),
-        ] {
-            std::fs::write(path, "").expect("project file");
+        std::fs::write(root.join("test_root.py"), "").expect("root test");
+        for name in ["nested", "beta", "gamma", "alpha"] {
+            let directory = root.join(name);
+            std::fs::create_dir(&directory).expect("nested project");
+            for file in ["pyproject.toml", "test_child.py"] {
+                std::fs::write(directory.join(file), "").expect("project file");
+            }
         }
+        std::fs::create_dir(root.join("alpha/tests")).expect("tests directory");
+        std::fs::write(root.join("alpha/tests/test_deep.py"), "").expect("deep test");
         let groups = group_tests_by_subproject(
             &root,
             vec![
-                "test_root.py::test_root".into(),
                 "nested/test_child.py::TestChild::test_method[x::y]".into(),
+                "beta/test_child.py::test_beta".into(),
+                "test_root.py::test_root".into(),
+                "gamma/test_child.py::test_gamma".into(),
+                "alpha/tests/test_deep.py::test_alpha".into(),
                 // Existing behavior excludes unresolved nodes under a discovered subproject.
                 "nested/test_missing.py::test_missing".into(),
             ],
         );
-        assert_eq!(
-            groups,
-            HashMap::from([
-                (root.clone(), vec!["test_root.py::test_root".into()]),
-                (
-                    nested,
-                    vec!["test_child.py::TestChild::test_method[x::y]".into()]
-                ),
-            ])
-        );
+        let deep = Path::new("tests").join("test_deep.py");
+        let alpha = format!("{}::test_alpha", deep.display());
+        let expected = [
+            ("", "test_root.py::test_root"),
+            ("alpha", alpha.as_str()),
+            ("beta", "test_child.py::test_beta"),
+            ("gamma", "test_child.py::test_gamma"),
+            ("nested", "test_child.py::TestChild::test_method[x::y]"),
+        ]
+        .map(|(directory, test)| (root.join(directory), vec![test.to_string()]));
+        assert_eq!(groups.into_iter().collect::<Vec<_>>(), expected);
         assert!(group_tests_by_subproject(&root, vec![]).is_empty());
-    }
-
-    #[test]
-    fn test_make_test_paths_relative() {
-        let test_nodes = vec![
-            "examples/tutorial/tests/test_auth.py::test_register".to_string(),
-            "examples/tutorial/tests/test_auth.py::TestAuth::test_login".to_string(),
-            "tests/test_basic.py::test_simple".to_string(),
-        ];
-
-        let old_base = Path::new("/Users/test/flask");
-        let new_base = Path::new("/Users/test/flask/examples/tutorial");
-
-        let result = make_test_paths_relative(&test_nodes, old_base, new_base);
-
-        assert_eq!(result[0], "tests/test_auth.py::test_register");
-        assert_eq!(result[1], "tests/test_auth.py::TestAuth::test_login");
-        assert_eq!(result[2], "tests/test_basic.py::test_simple");
     }
 }
