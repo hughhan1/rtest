@@ -61,7 +61,7 @@ def run_worker(test_file: Path, root: Path, output_file: Path, expected_exit: in
 class TestParametrizeIntegration:
     """Integration tests for parametrize functionality."""
 
-    def test_empty_and_hyphenated_ids_remain_real_id_components(self) -> None:
+    def test_collection_and_worker_agree_on_case_ids(self) -> None:
         from test_helpers import extract_test_lines, run_collection
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -75,11 +75,24 @@ class TestParametrizeIntegration:
                 "def test_explicit(x): assert x == 1\n"
                 "@rtest.mark.cases('text,number', [('', -2), ('a-b', -3)])\n"
                 "def test_row(text, number): assert number < 0\n"
+                "@rtest.mark.cases('x', [5, 1, 2], ids=['1'])\n"
+                "def test_partial(x): assert x > 0\n"
+                "@rtest.mark.cases('x', [1], ids=['used', 'unused'])\n"
+                "def test_extra(x): assert x == 1\n"
+                "@rtest.mark.cases('x', [3], ids=[])\n"
+                "def test_empty_ids(x): assert x == 3\n"
+                "@rtest.mark.cases('x', [], ids=['unused'])\n"
+                "def test_no_values(x): assert False\n"
                 "def test_plain(): pass\n"
             )
             expected = [
                 "test_ids.py::test_empty[]",
+                "test_ids.py::test_empty_ids[3]",
                 "test_ids.py::test_explicit[]",
+                "test_ids.py::test_extra[used]",
+                "test_ids.py::test_partial[1]",
+                "test_ids.py::test_partial[1_1]",
+                "test_ids.py::test_partial[2]",
                 "test_ids.py::test_plain",
                 "test_ids.py::test_row[--2]",
                 "test_ids.py::test_row[a-b--3]",
@@ -89,31 +102,6 @@ class TestParametrizeIntegration:
             assert sorted(extract_test_lines(collected.output_lines)) == expected
             results = run_worker(test_file, root, root / "results.jsonl")
             assert [result["nodeid"] for result in results] == expected
-            assert all(result["outcome"] == "passed" for result in results)
-
-    def test_partial_and_extra_ids(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            root = Path(tmp_dir)
-            test_file = root / "test_ids.py"
-            test_file.write_text(
-                "import rtest\n"
-                "@rtest.mark.cases('x', [1, 1, 2], ids=['1'])\n"
-                "def test_partial(x): assert x > 0\n"
-                "@rtest.mark.cases('x', [1], ids=['used', 'unused'])\n"
-                "def test_extra(x): assert x == 1\n"
-                "@rtest.mark.cases('x', [3], ids=[])\n"
-                "def test_empty_ids(x): assert x == 3\n"
-                "@rtest.mark.cases('x', [], ids=['unused'])\n"
-                "def test_no_values(x): assert False\n"
-            )
-            results = run_worker(test_file, root, root / "results.jsonl")
-            assert [result["nodeid"] for result in results] == [
-                "test_ids.py::test_empty_ids[3]",
-                "test_ids.py::test_extra[used]",
-                "test_ids.py::test_partial[1]",
-                "test_ids.py::test_partial[1_1]",
-                "test_ids.py::test_partial[2]",
-            ]
             assert all(result["outcome"] == "passed" for result in results)
 
     def test_parameterized_fixture_ids_and_execution(self) -> None:

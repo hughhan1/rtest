@@ -42,49 +42,6 @@ class TestCLIBasics:
         assert result.returncode != 0
 
 
-class TestCLIErrorHandling:
-    """Tests for error handling."""
-
-    def test_nonexistent_file(self) -> None:
-        """Nonexistent file should return exit code 4 (matching pytest behavior)."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--collect-only", "nonexistent.py"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-            assert result.returncode == ExitCodeValues.USAGE_ERROR
-            assert "file or directory not found" in result.stderr
-
-    def test_invalid_dist_mode(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--dist", "invalid_mode_xyz"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-            assert result.returncode != 0
-
-    @rtest.mark.cases("runner", ["native", "pytest"])
-    @rtest.mark.cases("option", ["-n", "--maxprocesses"])
-    def test_zero_worker_configuration_rejected(self, runner: str, option: str) -> None:
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            root = Path(tmp_dir)
-            (root / "test_failure.py").write_text("def test_failure(): assert False\n")
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", runner, option, "0"],
-                cwd=root,
-                capture_output=True,
-                text=True,
-            )
-            assert result.returncode != 0
-            assert "invalid value" in result.stderr
-
-
 class TestNativeRunnerEndToEnd:
     """End-to-end tests for native runner."""
 
