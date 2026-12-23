@@ -93,6 +93,10 @@ def test_hybrid_collection_matches_pytest() -> None:
             def test_unpacked_without_ids(value): pass
             @pytest.mark.parametrize("value", [])
             def test_empty(value): pass
+            @pytest.mark.parametrize("value", [1 if VALUES else 2])
+            def test_conditional(value): pass
+            @pytest.mark.parametrize("value", [f"{VALUES[0]}"])
+            def test_f_string(value): pass
         """,
         "test_fixture.py": """
             from pytest import fixture as fx, mark
