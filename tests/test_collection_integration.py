@@ -286,7 +286,7 @@ class TestCollectionIntegration(unittest.TestCase):
                 "test_diamond_bottom.py::TestDiamondBottom::test_bottom_method",
             ]
 
-            assert_tests_found(result.output_lines, expected_patterns)
+            self.assertEqual(sorted(extract_test_lines(result.output_lines)), sorted(expected_patterns))
 
     def test_inheritance_with_method_override(self) -> None:
         """Test that overridden methods are handled correctly."""
@@ -324,7 +324,7 @@ class TestCollectionIntegration(unittest.TestCase):
                 "test_override_child.py::TestOverrideChild::test_child_method",
             ]
 
-            assert_tests_found(result.output_lines, expected_patterns)
+            self.assertEqual(sorted(extract_test_lines(result.output_lines)), sorted(expected_patterns))
 
     def test_deep_inheritance_chain(self) -> None:
         """Test very deep inheritance chain (5 levels)."""
@@ -646,8 +646,7 @@ class TestCollectionIntegration(unittest.TestCase):
                     def helper_method(self):
                         return "helper"
 
-                    def test_should_not_be_collected(self):
-                        # This should not be collected as BaseHelper is not a test class
+                    def test_inherited_from_helper(self):
                         assert True
 
                 class TestWithHelper(BaseHelper):
@@ -659,14 +658,14 @@ class TestCollectionIntegration(unittest.TestCase):
         with create_test_project(files) as project_path:
             result = run_collection(project_path)
 
-            # Should only find the test in TestWithHelper, not in BaseHelper
-            expected_patterns = ["test_helpers.py::TestWithHelper::test_actual_test"]
+            # BaseHelper passes its test on to TestWithHelper, but is not collected itself
+            expected_patterns = [
+                "test_helpers.py::TestWithHelper::test_actual_test",
+                "test_helpers.py::TestWithHelper::test_inherited_from_helper",
+            ]
 
-            assert_tests_found(result.output_lines, expected_patterns)
-
-            # Should NOT find these
-            patterns_to_not_find = ["BaseHelper", "test_should_not_be_collected"]
-            assert_patterns_not_found(result.output, patterns_to_not_find)
+            self.assertEqual(sorted(extract_test_lines(result.output_lines)), sorted(expected_patterns))
+            assert_patterns_not_found(result.output, ["BaseHelper"])
 
     def test_complex_import_patterns(self) -> None:
         """Test various import patterns for inheritance."""
