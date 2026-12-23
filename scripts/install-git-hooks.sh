@@ -63,7 +63,7 @@ if [ -n "$RUST_FILES" ]; then
     print_status "Code formatted"
 
     echo "Applying clippy fixes..."
-    # Run clippy on the workspace (both rtest-py and rtest crates)
+    # Run clippy and apply the fixes it can make
     if cargo clippy --workspace --fix --allow-staged -- -D warnings; then
         print_status "Clippy fixes applied"
     else

@@ -19,15 +19,14 @@
 ```bash
 uv run maturin develop              # Build and install (required after Rust changes)
 uv run rtest tests/ --collect-only  # Test collection
-uv run rtest tests/ -n auto         # Run tests in parallel
 ```
 
 ### Testing
 ```bash
-cargo test                          # Rust unit tests
-uv run rtest tests/ -v              # Python integration tests (use rtest, not pytest)
-uv run rtest tests/ -k <pattern>    # Run specific tests
-uv run rtest tests/ -n auto         # Run tests in parallel
+cargo test                                        # Rust unit tests
+uv run rtest tests/ --runner native               # Python integration tests (use rtest, not pytest)
+uv run rtest tests/test_raises.py --runner native # Run a single file
+uv run rtest tests/ --runner native -n auto       # Run tests in parallel
 ```
 
 ### Linting & Formatting
@@ -55,15 +54,16 @@ rtest/
 │   ├── lib.rs                  # Library entry + module declarations
 │   ├── pyo3.rs                 # PyO3 Python bindings
 │   ├── cli.rs                  # CLI argument parsing
-│   ├── collection/             # Test collection (Session, Module, Class, Function)
-│   │   └── nodes.rs            # Core collector implementations
+│   ├── collection/             # Test collection (sessions, directories, modules)
+│   │   └── nodes.rs            # Session and directory/module traversal
 │   ├── python_discovery/       # AST parsing for test discovery
 │   │   ├── discovery.rs        # Test discovery logic
 │   │   └── visitor.rs          # AST visitor for test functions
 │   ├── runner.rs               # Parallel pytest execution
 │   └── native_runner.rs        # Native runner (no pytest dependency)
 ├── python/rtest/               # Python package
-│   ├── __init__.py             # Main API + CLI entry
+│   ├── __init__.py             # Public API (mark, raises)
+│   ├── __main__.py             # CLI entry
 │   ├── mark.py                 # @rtest.mark.cases, @rtest.mark.skip
 │   └── worker/                 # Native runner worker subprocess
 ├── tests/                      # Python integration tests
@@ -78,7 +78,7 @@ rtest/
 |----------|------|
 | Errors | Use `Result<T, E>`; add context with `.context()` or `.map_err()`; pattern match for fallbacks |
 | Visibility | Use `pub(crate)` for internal APIs; minimize public surface |
-| Ownership | Use `Rc`/`Arc` for shared ownership (e.g., `Rc<Session>` in collection); avoid `.clone()` on large types |
+| Ownership | Use `Rc`/`Arc` for shared ownership (e.g., `Rc<TestClassInfo>` in python_discovery); avoid `.clone()` on large types |
 | Performance | Prefer iterator chains over intermediate `Vec`s; use `HashMap` for lookups, `BTreeMap` for ordering |
 | Strings | Use `&str` params; `.into()` over `.to_string()`; `Cow<str>` when ownership varies |
 | Traits | Implement `From`/`Into` for conversions; `Display` for user-facing messages |
@@ -93,16 +93,18 @@ rtest/
 | Typing | Type all public interfaces; use `str \| None` not `Optional[str]` |
 | Style | ruff formatting, 120 char lines |
 | Types | Prefer `@dataclass`, `NamedTuple`, `TypedDict` over `dict[str, Any]` |
-| Syntax | Use `list[str]` not `List[str]}}`; use `\|` union syntax |
+| Syntax | Use `list[str]` not `List[str]`; use `\|` union syntax |
 
 ## Commit Format
 
-| Prefix | Version Bump | Example |
-|--------|--------------|---------|
-| `feat:` | minor | `feat: add native runner support` |
-| `fix:` | patch | `fix: handle empty test files` |
-| `feat!:` | major | `feat!: change CLI argument format` |
-| `docs:` `test:` `refactor:` `chore:` | none | `chore: update dependencies` |
+| Prefix | Example |
+|--------|---------|
+| `feat:` | `feat: add native runner support` |
+| `fix:` | `fix: handle empty test files` |
+| `feat!:` | `feat!: change CLI argument format` |
+| `docs:` `test:` `refactor:` `chore:` | `chore: update dependencies` |
+
+Commit types do not bump the version. Releases are cut by hand with the [release skill](.claude/skills/release/SKILL.md).
 
 ## Troubleshooting
 
