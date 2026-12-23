@@ -1,3 +1,4 @@
+use crate::subproject::split_test_node;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -49,14 +50,8 @@ impl DistributionMode {
             // Work stealing currently uses static round-robin assignment.
             Self::Load | Self::WorkSteal => distribute_round_robin(tests, num_workers),
             Self::LoadScope => distribute_by_key(tests, num_workers, extract_scope),
-            Self::LoadFile => distribute_by_key(tests, num_workers, extract_file),
-            Self::No => {
-                if tests.is_empty() {
-                    vec![]
-                } else {
-                    vec![tests]
-                }
-            }
+            Self::LoadFile => distribute_by_key(tests, num_workers, |test| split_test_node(test).0),
+            Self::No => distribute_round_robin(tests, NonZeroUsize::MIN),
         }
     }
 }
@@ -74,7 +69,7 @@ pub(crate) fn distribute_round_robin<T>(items: Vec<T>, num_workers: NonZeroUsize
 fn distribute_by_key(
     tests: Vec<String>,
     num_workers: NonZeroUsize,
-    key_extractor: impl Fn(&str) -> String,
+    key: impl Fn(&str) -> &str,
 ) -> Vec<Vec<String>> {
     // A single worker preserves input order rather than sorting by group key.
     if num_workers == NonZeroUsize::MIN {
@@ -83,7 +78,7 @@ fn distribute_by_key(
 
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for test in tests {
-        groups.entry(key_extractor(&test)).or_default().push(test);
+        groups.entry(key(&test).into()).or_default().push(test);
     }
 
     distribute_round_robin(groups.into_values().collect(), num_workers)
@@ -92,20 +87,10 @@ fn distribute_by_key(
         .collect()
 }
 
-fn extract_scope(test_path: &str) -> String {
-    // Extract module/class scope from test path
-    // Format: path/to/file.py::TestClass::test_method or path/to/file.py::test_function
-    let parts: Vec<&str> = test_path.split("::").collect();
-    match parts.len() {
-        1 | 2 => parts[0].to_string(), // Just file path or File::function
-        _ => format!("{}::{}", parts[0], parts[1]), // File::Class::method
-    }
-}
-
-fn extract_file(test_path: &str) -> String {
-    // Extract file path from test path
-    // Format: path/to/file.py::TestClass::test_method or path/to/file.py::test_function
-    crate::subproject::split_test_node(test_path).0.into()
+/// The class of a method, `file.py::TestClass`, or the file of a function.
+fn extract_scope(test: &str) -> &str {
+    let end = test.match_indices("::").take(2).last();
+    end.map_or(test, |(end, _)| &test[..end])
 }
 
 #[cfg(test)]
