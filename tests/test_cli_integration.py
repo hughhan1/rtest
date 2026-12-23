@@ -5,6 +5,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from test_helpers import run_project
+
 import rtest
 from rtest.exit_code import ExitCodeValues
 
@@ -43,51 +45,43 @@ class TestCLIBasics:
 
 
 class TestNativeRunnerEndToEnd:
-    """End-to-end tests for native runner."""
+    """End-to-end tests for the native and pytest runners."""
 
-    def test_native_runner_basic_flow(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            test_file = tmp_path / "test_example.py"
-            test_file.write_text("def test_pass(): assert True\ndef test_fail(): assert False\n")
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "1"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-            assert result.returncode == ExitCodeValues.TESTS_FAILED
-            assert "1 passed" in result.stdout
-            assert "1 failed" in result.stdout
-            assert "FAILED" in result.stdout
+    @rtest.mark.cases(
+        "args,summaries",
+        [
+            (["native", "-n", "1"], ["1 passed, 1 failed in"]),
+            (["native", "-n", "2"], ["1 passed, 1 failed in"]),
+            (["pytest", "-n", "1"], ["1 failed, 1 passed in"]),
+            (["pytest", "-n", "2"], ["1 passed in", "1 failed in"]),
+            (["pytest", "-n", "2", "--dist", "loadfile"], ["1 failed, 1 passed in"]),
+        ],
+        ids=["native-1", "native-2", "pytest-1", "pytest-2", "pytest-2-loadfile"],
+    )
+    def test_failing_test_fails_the_run(self, args: list[str], summaries: list[str]) -> None:
+        result = run_project(
+            {"test_example.py": "def test_fail(): assert False\ndef test_pass(): assert True\n"}, "--runner", *args
+        )
+        assert result.returncode == ExitCodeValues.TESTS_FAILED
+        assert "FAILED" in result.stdout
+        for summary in summaries:
+            assert summary in result.stdout
 
     def test_native_runner_empty_directory(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-            assert result.returncode == ExitCodeValues.OK
-            assert "No tests found" in result.stdout
+        result = run_project({}, "--runner", "native")
+        assert result.returncode == ExitCodeValues.OK
+        assert "No tests found" in result.stdout
 
     def test_native_runner_import_error(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            test_file = tmp_path / "test_bad.py"
-            test_file.write_text("import nonexistent_module_xyz_abc\n\ndef test_never_runs(): pass\n")
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "1"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-            assert result.returncode == ExitCodeValues.TESTS_FAILED
-            assert "ModuleNotFoundError" in result.stdout
+        result = run_project(
+            {"test_bad.py": "import nonexistent_module_xyz_abc\n\ndef test_never_runs(): pass\n"},
+            "--runner",
+            "native",
+            "-n",
+            "1",
+        )
+        assert result.returncode == ExitCodeValues.TESTS_FAILED
+        assert "ModuleNotFoundError" in result.stdout
 
     @rtest.mark.cases(
         "source",
