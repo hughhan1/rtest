@@ -136,7 +136,7 @@ jobs:
       run: cargo fmt -- --check
 
     - name: Run clippy
-      run: cargo clippy -p rtest --lib -- -D warnings
+      run: cargo clippy --all-targets --features extension-module -- -D warnings
 
   benchmark:
     runs-on: ubuntu-24.04
