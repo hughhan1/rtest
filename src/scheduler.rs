@@ -1,42 +1,15 @@
 use crate::subproject::split_test_node;
 use std::collections::BTreeMap;
-use std::fmt;
 use std::num::NonZeroUsize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[value(rename_all = "lower")]
 pub enum DistributionMode {
     Load,
     LoadScope,
     LoadFile,
     WorkSteal,
     No,
-}
-
-impl fmt::Display for DistributionMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            DistributionMode::Load => write!(f, "load"),
-            DistributionMode::LoadScope => write!(f, "loadscope"),
-            DistributionMode::LoadFile => write!(f, "loadfile"),
-            DistributionMode::WorkSteal => write!(f, "worksteal"),
-            DistributionMode::No => write!(f, "no"),
-        }
-    }
-}
-
-impl std::str::FromStr for DistributionMode {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "load" => Ok(DistributionMode::Load),
-            "loadscope" => Ok(DistributionMode::LoadScope),
-            "loadfile" => Ok(DistributionMode::LoadFile),
-            "worksteal" => Ok(DistributionMode::WorkSteal),
-            "no" => Ok(DistributionMode::No),
-            other => Err(format!("Unsupported distribution mode: '{other}'. Supported modes: load, loadscope, loadfile, worksteal, no")),
-        }
-    }
 }
 
 impl DistributionMode {
@@ -98,32 +71,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_distribution_mode_from_str() {
-        assert!(matches!(
-            "load".parse::<DistributionMode>(),
-            Ok(DistributionMode::Load)
-        ));
-        assert!(matches!(
-            "loadscope".parse::<DistributionMode>(),
-            Ok(DistributionMode::LoadScope)
-        ));
-        assert!(matches!(
-            "loadfile".parse::<DistributionMode>(),
-            Ok(DistributionMode::LoadFile)
-        ));
-        assert!(matches!(
-            "worksteal".parse::<DistributionMode>(),
-            Ok(DistributionMode::WorkSteal)
-        ));
-        assert!(matches!(
-            "no".parse::<DistributionMode>(),
-            Ok(DistributionMode::No)
-        ));
-        assert!("invalid".parse::<DistributionMode>().is_err());
-        assert!("loadgroup".parse::<DistributionMode>().is_err()); // No longer supported
-    }
-
-    #[test]
     fn test_load_scheduler_empty_tests() {
         let scheduler = DistributionMode::Load;
         let result = scheduler.distribute_tests(vec![], NonZeroUsize::new(4).expect("positive"));
@@ -167,23 +114,6 @@ mod tests {
         assert_eq!(result.len(), 2); // Only non-empty workers
         assert_eq!(result[0], vec!["test1"]);
         assert_eq!(result[1], vec!["test2"]);
-    }
-
-    #[test]
-    fn test_distribution_mode_display() {
-        assert_eq!(format!("{}", DistributionMode::Load), "load");
-        assert_eq!(format!("{}", DistributionMode::LoadScope), "loadscope");
-        assert_eq!(format!("{}", DistributionMode::LoadFile), "loadfile");
-        assert_eq!(format!("{}", DistributionMode::WorkSteal), "worksteal");
-        assert_eq!(format!("{}", DistributionMode::No), "no");
-    }
-
-    #[test]
-    fn test_distribution_mode_from_str_error_message() {
-        let error = "invalid".parse::<DistributionMode>().unwrap_err();
-        let error_string = error.to_string();
-        assert!(error_string.contains("Unsupported distribution mode: 'invalid'"));
-        assert!(error_string.contains("Supported modes: load, loadscope, loadfile, worksteal, no"));
     }
 
     // LoadScope scheduler tests
