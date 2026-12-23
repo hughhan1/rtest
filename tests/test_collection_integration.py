@@ -711,96 +711,59 @@ class TestCollectionIntegration(unittest.TestCase):
 
             assert_tests_found(result.output_lines, expected_patterns)
 
-    def test_inheritance_with_init_in_chain(self) -> None:
-        """Test that __init__ in any parent class skips the entire chain."""
+    def test_classes_with_constructors_are_skipped_with_a_warning(self) -> None:
+        """A constructor excludes its class and every subclass, each reported at the line pytest names."""
         files = {
-            "test_init_chain.py": textwrap.dedent("""
+            "test_init.py": textwrap.dedent("""\
                 class TestGrandparent:
                     def test_grandparent_method(self):
-                        assert True
+                        pass
 
                 class TestParentWithInit(TestGrandparent):
                     def __init__(self):
                         pass
 
                     def test_parent_method(self):
-                        assert True
+                        pass
 
                 class TestChild(TestParentWithInit):
                     def test_child_method(self):
-                        assert True
+                        pass
 
                 class TestGrandchild(TestChild):
                     def test_grandchild_method(self):
-                        assert True
+                        pass
+
+                def decorator(cls):
+                    return cls
+
+                @decorator
+                class TestDecorated:
+                    def __init__(self):
+                        pass
+
+                    def test_decorated_method(self):
+                        pass
             """)
         }
 
         with create_test_project(files) as project_path:
             result = run_collection(project_path)
 
-            # Only TestGrandparent should be collected
-            # All others should be skipped due to __init__ in the inheritance chain
-            expected_patterns = ["test_init_chain.py::TestGrandparent::test_grandparent_method"]
-
-            assert_tests_found(result.output_lines, expected_patterns)
-
-            # Should NOT find these test identifiers
-            patterns_to_not_find = [
-                "test_init_chain.py::TestParentWithInit::test_parent_method",
-                "test_init_chain.py::TestChild::test_child_method",
-                "test_init_chain.py::TestGrandchild::test_grandchild_method",
-            ]
-            assert_patterns_not_found(result.output, patterns_to_not_find)
-
-            self.assertIn("collected 1 item", result.output)
-
-    def test_collection_warnings_for_init_classes(self) -> None:
-        """Test that warnings are emitted for classes with __init__ constructors."""
-        files = {
-            "test_warnings.py": textwrap.dedent("""
-                class TestWithInit:
-                    def __init__(self):
-                        pass
-
-                    def test_should_be_skipped(self):
-                        assert True
-
-                class TestWithoutInit:
-                    def test_should_be_collected(self):
-                        assert True
-
-                class TestBaseWithInit:
-                    def __init__(self):
-                        pass
-
-                    def test_base_method(self):
-                        assert True
-
-                class TestDerivedFromInit(TestBaseWithInit):
-                    def test_derived_method(self):
-                        assert True
-            """)
-        }
-
-        with create_test_project(files) as project_path:
-            result = run_collection(project_path)
-
-            output = result.stdout + result.stderr
-
-            # Should collect only TestWithoutInit
-            self.assertIn("test_warnings.py::TestWithoutInit::test_should_be_collected", result.output)
-            self.assertIn("collected 1 item", result.output)
-
-            # Should emit warnings for both classes with __init__
-            self.assertIn("RtestCollectionWarning: cannot collect test class 'TestWithInit'", result.output)
-            self.assertIn("RtestCollectionWarning: cannot collect test class 'TestBaseWithInit'", result.output)
-            self.assertIn("RtestCollectionWarning: cannot collect test class 'TestDerivedFromInit'", result.output)
-
-            # Should show file and line numbers for all three classes
-            self.assertIn("test_warnings.py:", result.output)  # All should have file paths
-            warning_lines = [line for line in output.split("\n") if "RtestCollectionWarning" in line]
-            self.assertEqual(len(warning_lines), 3)  # Should have exactly 3 warnings
+            self.assertEqual(result.returncode, ExitCodeValues.OK)
+            self.assertEqual(
+                extract_test_lines(result.output_lines), ["test_init.py::TestGrandparent::test_grandparent_method"]
+            )
+            warnings = [line for line in result.output_lines if "RtestCollectionWarning" in line]
+            self.assertEqual(
+                [line.partition("test_init.py:")[2].partition(" because")[0] for line in warnings],
+                [
+                    "5: RtestCollectionWarning: cannot collect test class 'TestParentWithInit'",
+                    "12: RtestCollectionWarning: cannot collect test class 'TestChild'",
+                    "16: RtestCollectionWarning: cannot collect test class 'TestGrandchild'",
+                    "23: RtestCollectionWarning: cannot collect test class 'TestDecorated'",
+                ],
+            )
 
     def test_circular_inheritance(self) -> None:
         """Test that collection detects and reports circular inheritance as an error."""
