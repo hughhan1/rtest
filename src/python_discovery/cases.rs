@@ -544,7 +544,13 @@ fn extract_literal(
         Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_) | Expr::Generator(_) => {
             return Err(CannotExpandReason::Comprehension);
         }
-        // Dicts, sets, source-path calls, and other countable expressions are opaque.
+        // Only for these does pytest always use `argnameN`. Other values may have an ID of their own.
+        Expr::Dict(_) | Expr::Set(_) | Expr::EllipsisLiteral(_) => LiteralValue::Opaque,
+        _ if id_style == ParamIdStyle::RuntimeValue => {
+            return Err(CannotExpandReason::UnsupportedExpression(
+                "computed value".into(),
+            ))
+        }
         _ => LiteralValue::Opaque,
     };
     let id = CaseId::from_literal(&literal);
