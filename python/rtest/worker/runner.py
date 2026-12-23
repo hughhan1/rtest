@@ -262,7 +262,9 @@ def _run_single_test(test_case: TestCase) -> TestResult:
                 test_case.target(**test_case.kwargs)
     except AssertionError as e:
         status = Failed(TracebackInfo(traceback.format_exc()), type(e).__name__)
-    except Exception as e:
+    except KeyboardInterrupt:
+        raise
+    except BaseException as e:
         status = Error(TracebackInfo(traceback.format_exc()), type(e).__name__)
 
     duration_ms = (time.perf_counter() - start_time) * 1000
@@ -309,7 +311,9 @@ def run_tests(
             module: ModuleType = _import_module_from_file(file_path.resolve(), root.resolve())
             test_cases = _discover_tests_in_module(module, file_path, root, python_classes, python_functions)
             all_test_cases.extend(test_cases)
-        except Exception as e:
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:
             results.append(
                 TestResult(
                     nodeid=f"{_relative_path(file_path, root)}::IMPORT_ERROR",
