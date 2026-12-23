@@ -1,62 +1,60 @@
 //! Collection node implementations.
 
-use super::config::CollectionConfig;
 use super::error::{CollectionError, CollectionResult, CollectionWarning};
 use super::types::{CollectionBranch, CollectionNode};
-use super::utils::glob_match_any;
+use crate::config::{read_pytest_config, PytestConfig};
 use crate::python_discovery::{
-    format_cannot_expand_warning, CasesExpansion, DiscoveryCache, TestDiscoveryConfig,
+    format_cannot_expand_warning,
+    pattern::{expand_glob, NamePattern},
+    CasesExpansion, DiscoveryCache,
 };
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// Root of the collection tree
 #[derive(Debug)]
 pub struct Session {
     pub rootpath: PathBuf,
-    pub config: CollectionConfig,
+    config: PytestConfig,
 }
 
 impl Session {
-    pub fn new(rootpath: PathBuf) -> Self {
+    pub fn new(rootpath: PathBuf, args: &[String]) -> Self {
         Self {
+            config: read_pytest_config(&rootpath, args),
             rootpath,
-            config: CollectionConfig::default(),
         }
     }
 
-    fn resolve_args(&self, args: &[String]) -> Vec<PathBuf> {
-        args.iter().map(|arg| self.rootpath.join(arg)).collect()
-    }
-
     pub fn perform_collect(&self, args: &[String]) -> CollectionResult<Vec<CollectionNode>> {
-        let paths = if args.is_empty() {
-            let pytest_config = crate::config::read_pytest_config(&self.rootpath);
-
-            if !pytest_config.testpaths.is_empty() {
-                pytest_config
-                    .testpaths
-                    .iter()
-                    .map(|p| self.rootpath.join(p))
-                    .collect()
-            } else if self.config.testpaths.is_empty() {
-                vec![self.rootpath.clone()]
-            } else {
-                self.config.testpaths.clone()
-            }
-        } else {
-            let resolved = self.resolve_args(args);
-            for path in &resolved {
-                if !path.exists() {
-                    return Err(CollectionError::FileNotFound(path.clone()));
-                }
+        let paths: Vec<PathBuf> = if !args.is_empty() {
+            let resolved: Vec<PathBuf> = args.iter().map(|arg| self.rootpath.join(arg)).collect();
+            if let Some(missing) = resolved.iter().find(|path| !path.exists()) {
+                return Err(CollectionError::FileNotFound(missing.clone()));
             }
             resolved
+        } else {
+            let testpaths = self.expand_testpaths();
+            if testpaths.is_empty() {
+                vec![self.rootpath.clone()]
+            } else {
+                testpaths
+            }
         };
 
         Ok(paths
             .iter()
             .filter_map(|path| self.collect_path(path))
             .collect())
+    }
+
+    /// The existing paths that `testpaths` names. Like pytest, callers search the root if there are none.
+    fn expand_testpaths(&self) -> Vec<PathBuf> {
+        self.config
+            .testpaths
+            .iter()
+            .flat_map(|entry| expand_glob(&self.rootpath, entry))
+            .collect()
     }
 
     fn collect_path(&self, path: &Path) -> Option<CollectionNode> {
@@ -73,37 +71,19 @@ impl Session {
         Some(CollectionNode::Branch(branch))
     }
 
-    pub fn should_ignore_path(&self, path: &Path) -> bool {
-        // Check __pycache__
-        if path.file_name() == Some(std::ffi::OsStr::new("__pycache__")) {
-            return true;
-        }
-
-        // Check ignore patterns
-        let path_str = path.to_string_lossy();
-        for pattern in &self.config.ignore_patterns {
-            if path_str.contains(pattern) {
-                return true;
-            }
-        }
-
-        // Check directory recursion patterns
-        if path.is_dir() {
-            let dir_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-
-            if glob_match_any(&self.config.norecursedirs, dir_name) {
-                return true;
-            }
-        }
-
-        false
+    fn should_ignore_path(&self, path: &Path) -> bool {
+        path.file_name() == Some(OsStr::new("__pycache__"))
+            || path.is_dir() && matches_any(&self.config.norecursedirs, path)
     }
 
-    pub fn is_python_file(&self, path: &Path) -> bool {
-        let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-
-        glob_match_any(&self.config.python_files, filename)
+    fn is_python_file(&self, path: &Path) -> bool {
+        path.extension().is_some_and(|extension| extension == "py")
+            && matches_any(&self.config.python_files, path)
     }
+}
+
+fn matches_any(patterns: &[NamePattern], path: &Path) -> bool {
+    patterns.iter().any(|pattern| pattern.matches_path(path))
 }
 
 impl CollectionBranch {
@@ -171,17 +151,11 @@ impl CollectionBranch {
         // Read the Python file
         let source = std::fs::read_to_string(path)?;
 
-        // Configure test discovery
-        let discovery_config = TestDiscoveryConfig {
-            python_classes: session.config.python_classes.clone(),
-            python_functions: session.config.python_functions.clone(),
-        };
-
         // Use the session's root path for module resolution
         let root_path = &session.rootpath;
 
         let (tests, discovery_warnings) =
-            discovery.discover_tests(path, &source, &discovery_config, root_path)?;
+            discovery.discover_tests(path, &source, &session.config.discovery, root_path)?;
 
         let mut all_warnings: Vec<CollectionWarning> = discovery_warnings;
 
@@ -216,10 +190,11 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
         let root = temp_dir.path().canonicalize().expect("canonicalize");
 
-        let session = Session::new(root);
+        let args = ["nonexistent.py".to_string()];
+        let session = Session::new(root, &args);
 
         // Explicit args with non-existent path should return Err (FileNotFound)
-        let result = session.perform_collect(&["nonexistent.py".to_string()]);
+        let result = session.perform_collect(&args);
         assert!(matches!(result, Err(CollectionError::FileNotFound(_))));
     }
 }

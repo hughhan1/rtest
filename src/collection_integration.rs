@@ -31,7 +31,7 @@ pub fn collect_tests_rust(
     rootpath: PathBuf,
     args: &[String],
 ) -> Result<(Vec<String>, CollectionErrors), CollectionError> {
-    let session = Session::new(rootpath);
+    let session = Session::new(rootpath, args);
     let mut collection_errors = CollectionErrors {
         errors: Vec::new(),
         warnings: Vec::new(),

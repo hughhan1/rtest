@@ -8,7 +8,7 @@ mod cases;
 mod constant_resolver;
 mod discovery;
 mod module_resolver;
-mod pattern;
+pub mod pattern;
 mod semantic_analyzer;
 
 // Re-export public API
