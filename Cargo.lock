@@ -725,6 +725,7 @@ dependencies = [
  "ruff_text_size",
  "serde",
  "serde_json",
+ "shlex",
  "tempfile",
  "toml",
  "walkdir",

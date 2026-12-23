@@ -12,9 +12,9 @@ use crate::config::read_pytest_config;
 use crate::runner::PytestRunner;
 use crate::scheduler::DistributionMode;
 use crate::{
-    collect_test_files, collect_tests_rust, default_python_classes, default_python_files,
-    default_python_functions, determine_worker_count, display_collection_results, execute_native,
-    execute_tests, execute_tests_parallel, subproject, NativeRunnerConfig, ParallelExecutionConfig,
+    collect_test_files, collect_tests_rust, determine_worker_count, display_collection_results,
+    execute_native, execute_tests, execute_tests_parallel, subproject, NativeRunnerConfig,
+    ParallelExecutionConfig,
 };
 use std::num::NonZeroUsize;
 
@@ -50,7 +50,7 @@ fn run_tests(py: Python, pytest_args: Option<Vec<String>>) -> i32 {
     let pytest_args = pytest_args.unwrap_or_default();
 
     // Use the current Python executable
-    let runner = PytestRunner::new(get_python_executable(py), &[]);
+    let mut runner = PytestRunner::new(get_python_executable(py), &[]);
 
     // Determine root path: if the first argument is a path and not a pytest flag, use it
     let (rootpath, filtered_args) = match pytest_args.first() {
@@ -76,6 +76,9 @@ fn run_tests(py: Python, pytest_args: Option<Vec<String>>) -> i32 {
         ControlFlow::Break(code) => return code,
     };
 
+    runner
+        .initial_args
+        .extend(read_pytest_config(&rootpath, &filtered_args).pattern_args);
     execute_tests(
         &runner.program,
         &runner.initial_args,
@@ -157,38 +160,28 @@ fn main_cli_with_args(py: Python, argv: Vec<String>) {
         Runner::Native => {
             collect_cli_tests(&rootpath, &args);
 
-            // Read pytest configuration for collection patterns
-            let pytest_config = read_pytest_config(&rootpath);
-            let mut config = NativeRunnerConfig {
+            // For execution, still use file-based collection (worker handles discovery)
+            let pytest_config = read_pytest_config(&rootpath, &args.files);
+            let test_files =
+                collect_test_files(&rootpath, &args.files, &pytest_config.python_files);
+            let config = NativeRunnerConfig {
                 python_executable,
                 root_path: rootpath,
                 num_workers: worker_count,
-                python_files: default_python_files(),
-                python_classes: default_python_classes(),
-                python_functions: default_python_functions(),
+                discovery: pytest_config.discovery,
             };
-            for (configured, patterns) in [
-                (pytest_config.python_files, &mut config.python_files),
-                (pytest_config.python_classes, &mut config.python_classes),
-                (pytest_config.python_functions, &mut config.python_functions),
-            ] {
-                if !configured.is_empty() {
-                    *patterns = configured;
-                }
-            }
-
-            // For execution, still use file-based collection (worker handles discovery)
-            let test_files =
-                collect_test_files(&config.root_path, &args.files, &config.python_files);
 
             let exit_code = execute_native(&config, test_files);
             std::process::exit(exit_code);
         }
         Runner::Pytest => {
             // Legacy pytest-based runner
-            let runner = PytestRunner::new(python_executable, &args.env);
+            let mut runner = PytestRunner::new(python_executable, &args.env);
 
             let test_nodes = collect_cli_tests(&rootpath, &args);
+            runner
+                .initial_args
+                .extend(read_pytest_config(&rootpath, &args.files).pattern_args);
 
             let exit_code =
                 if worker_count == NonZeroUsize::MIN || args.dist == DistributionMode::No {
