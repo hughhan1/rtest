@@ -155,12 +155,9 @@ impl DiscoveryCache {
         config: &TestDiscoveryConfig,
         root_path: &Path,
     ) -> CollectionResult<(Vec<TestInfo>, Vec<CollectionWarning>)> {
-        let module_path = path_to_module_path(path, root_path);
-        let module_resolver = ModuleResolver::new(root_path);
-        let mut discovery = SemanticTestDiscovery::new(config.clone());
-
+        let discovery = SemanticTestDiscovery::new(config, path, ModuleResolver::new(root_path));
         let (mut tests, warnings) =
-            discovery.discover_tests(path, source, module_path, &module_resolver)?;
+            discovery.discover_tests(source, &path_to_module_path(path, root_path))?;
         for directory in path
             .ancestors()
             .skip(1)
