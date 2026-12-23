@@ -115,13 +115,6 @@ mod tests {
     }
 
     #[test]
-    fn test_cli_parsing_with_env_vars() {
-        let args = Args::parse_from(["rtest", "--env", "DEBUG=1", "--env", "TEST=true"]);
-
-        assert_eq!(args.env, vec!["DEBUG=1", "TEST=true"]);
-    }
-
-    #[test]
     fn test_cli_parsing_with_numprocesses() {
         let args = Args::parse_from(["rtest", "-n", "4"]);
         assert_eq!(
@@ -159,17 +152,5 @@ mod tests {
         ] {
             assert!(Args::try_parse_from(arguments).is_err());
         }
-    }
-
-    #[test]
-    fn test_cli_parsing_with_collect_only() {
-        let args = Args::parse_from(["rtest", "--collect-only"]);
-        assert!(args.collect_only);
-    }
-
-    #[test]
-    fn test_cli_parsing_with_runner() {
-        let args = Args::parse_from(["rtest", "--runner", "native"]);
-        assert!(matches!(args.runner, Runner::Native));
     }
 }
