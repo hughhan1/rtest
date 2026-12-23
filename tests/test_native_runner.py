@@ -7,6 +7,9 @@ import tempfile
 from pathlib import Path
 from typing import TypedDict
 
+from test_helpers import run_project
+
+import rtest
 from rtest.exit_code import ExitCodeValues
 from rtest.mark import PARAMETRIZE_DEPRECATION_MSG, SKIP_DEPRECATION_MSG
 
@@ -23,6 +26,12 @@ class WorkerResultDict(TypedDict, total=False):
     stderr: str
     error: dict[str, str] | None
     error_type: str | None
+
+
+def read_results(output_file: Path) -> list[WorkerResultDict]:
+    """Parse the JSON Lines results written by the worker."""
+    with output_file.open() as f:
+        return [json.loads(line) for line in f if line.strip()]
 
 
 def run_worker(test_file: Path, root: Path, output_file: Path, expected_exit: int = 0) -> list[WorkerResultDict]:
@@ -45,17 +54,10 @@ def run_worker(test_file: Path, root: Path, output_file: Path, expected_exit: in
 
     assert result.returncode == expected_exit, result.stderr
 
-    # Parse results
     if not output_file.exists():
         raise AssertionError(f"Output file not created. stderr: {result.stderr}")
 
-    results: list[WorkerResultDict] = []
-    with output_file.open() as f:
-        for line in f:
-            if line.strip():
-                parsed: WorkerResultDict = json.loads(line)
-                results.append(parsed)
-    return results
+    return read_results(output_file)
 
 
 class TestParametrizeIntegration:
@@ -177,7 +179,7 @@ class TestClassDiscovery:
             results = run_worker(
                 FIXTURES_DIR / "test_class.py", FIXTURES_DIR.parent.parent, Path(tmp_dir) / "results.jsonl"
             )
-        assert len(results) == 8
+        assert len(results) == 11
         assert {result["nodeid"].split("::", 1)[1]: result["outcome"] for result in results} == {
             "TestBasicClass::test_method1": "passed",
             "TestBasicClass::test_method2": "passed",
@@ -187,6 +189,9 @@ class TestClassDiscovery:
             "TestMixedClass::test_normal": "passed",
             "TestMixedClass::test_skipped": "skipped",
             "TestWithSetup::test_uses_setup": "passed",
+            "TestBase::test_inherited": "passed",
+            "TestChild::test_inherited": "passed",
+            "TestChild::test_own_method": "passed",
         }
 
 
@@ -219,31 +224,6 @@ class TestOutcomes:
             assert by_name["test_pass_with_output"]["stderr"].strip() == "stderr message"
 
 
-class TestRaisesIntegration:
-    def test_raises_outcomes(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            output_file = tmp_path / "results.jsonl"
-            results = run_worker(
-                FIXTURES_DIR / "test_raises.py",
-                FIXTURES_DIR.parent.parent,
-                output_file,
-                expected_exit=1,
-            )
-
-            assert len(results) == 8
-            assert {result["nodeid"].split("::", 1)[1]: result["outcome"] for result in results} == {
-                "test_raises_expected": "passed",
-                "test_raises_with_match": "passed",
-                "test_raises_no_exception": "failed",
-                "test_raises_wrong_exception": "error",
-                "test_raises_match_fails": "failed",
-                "test_raises_value_attribute": "passed",
-                "test_raises_exception_tuple": "passed",
-                "test_raises_subclass": "passed",
-            }
-
-
 class TestWorkerExitCode:
     """Tests for worker exit code behavior."""
 
@@ -265,85 +245,38 @@ class TestNativeRunnerCLI:
     """Integration tests for the native runner via CLI."""
 
     def test_native_runner_collect_only(self) -> None:
-        """--runner native --collect-only shows discovered tests."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            test_file = tmp_path / "test_example.py"
-            test_file.write_text("def test_one(): pass\ndef test_two(): pass\n")
+        """--runner native --collect-only lists tests without running them."""
+        result = run_project(
+            {"test_example.py": "def test_one(): assert False\ndef test_two(): assert False\n"},
+            "--runner",
+            "native",
+            "--collect-only",
+        )
+        assert result.returncode == ExitCodeValues.OK
+        assert "test_example.py::test_one" in result.stdout
+        assert "test_example.py::test_two" in result.stdout
 
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "--collect-only"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-            assert result.returncode == ExitCodeValues.OK
-            assert "test_one" in result.stdout
-            assert "test_two" in result.stdout
-
-    def test_native_runner_with_multiple_workers(self) -> None:
-        """--runner native distributes work across multiple workers."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            # Create multiple test files
-            for i in range(4):
-                test_file = tmp_path / f"test_file{i}.py"
-                test_file.write_text(f"def test_{i}(): assert True\n")
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "2"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-            assert result.returncode == ExitCodeValues.OK
-            assert "4 passed" in result.stdout
-
-    def test_native_runner_with_parametrize(self) -> None:
-        """--runner native supports @rtest.mark.cases decorator."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            test_file = tmp_path / "test_param.py"
-            test_file.write_text('import rtest\n\n@rtest.mark.cases("x", [1, 2, 3])\ndef test_param(x): assert x > 0\n')
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "1"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-            assert result.returncode == ExitCodeValues.OK
-            assert "3 passed" in result.stdout
-
-    def test_native_runner_with_skip(self) -> None:
-        """--runner native supports @rtest.mark.skip decorator."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            test_file = tmp_path / "test_skip.py"
-            test_file.write_text(
-                'import rtest\n\n@rtest.mark.skip(reason="test skip")\ndef test_skipped(): assert False\n'
-                "\ndef test_pass(): assert True\n"
-            )
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "1"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-            assert result.returncode == ExitCodeValues.OK
-            assert "1 passed" in result.stdout
-            assert "1 skipped" in result.stdout
+    def test_native_runner_summarizes_all_workers(self) -> None:
+        """The summary adds up plain, parametrized and skipped tests from every worker."""
+        files = {f"test_file{i}.py": f"def test_{i}(): assert True\n" for i in range(4)}
+        files["test_param.py"] = 'import rtest\n\n@rtest.mark.cases("x", [1, 2, 3])\ndef test_param(x): assert x > 0\n'
+        files["test_skip.py"] = (
+            'import rtest\n\n@rtest.mark.skip(reason="test skip")\ndef test_skipped(): assert False\n'
+            "\ndef test_pass(): assert True\n"
+        )
+        result = run_project(files, "--runner", "native", "-n", "2")
+        assert result.returncode == ExitCodeValues.OK
+        assert "Running 6 test file(s) with 2 worker(s)" in result.stdout
+        assert "PASSED 8 passed, 1 skipped in" in result.stdout
 
 
 class TestPytestMarkerCompatibility:
     """Tests for pytest marker compatibility with deprecation warnings."""
 
-    def test_pytest_parametrize_works_with_deprecation(self) -> None:
-        """@pytest.mark.parametrize works but emits deprecation warning."""
+    def test_pytest_markers_work_with_deprecation(self) -> None:
+        """@pytest.mark.parametrize and @pytest.mark.skip work but emit deprecation warnings."""
         with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            output_file = tmp_path / "results.jsonl"
+            output_file = Path(tmp_dir) / "results.jsonl"
             result = subprocess.run(
                 [
                     sys.executable,
@@ -361,265 +294,90 @@ class TestPytestMarkerCompatibility:
                 text=True,
                 cwd=str(FIXTURES_DIR.parent.parent),
             )
+            assert result.returncode == 0, result.stderr
+            results = read_results(output_file)
 
-            # Should work
-            assert output_file.exists()
-            results: list[WorkerResultDict] = []
-            with output_file.open() as f:
-                for line in f:
-                    if line.strip():
-                        parsed: WorkerResultDict = json.loads(line)
-                        results.append(parsed)
-
-            # Parametrized tests should run
-            param_results = [r for r in results if "::test_pytest_parametrize[" in r["nodeid"]]
-            assert len(param_results) == 3
-            assert all(r["outcome"] == "passed" for r in param_results)
-
-            # Should emit deprecation warning with exact message
-            expected_warning = PARAMETRIZE_DEPRECATION_MSG.format(func_name="test_pytest_parametrize")
-            assert expected_warning in result.stderr
-
-    def test_pytest_skip_works_with_deprecation(self) -> None:
-        """@pytest.mark.skip works but emits deprecation warning."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            output_file = tmp_path / "results.jsonl"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-W",
-                    "always",
-                    "-m",
-                    "rtest.worker",
-                    "--root",
-                    str(FIXTURES_DIR.parent.parent),
-                    "--out",
-                    str(output_file),
-                    str(FIXTURES_DIR / "test_pytest_compat.py"),
-                ],
-                capture_output=True,
-                text=True,
-                cwd=str(FIXTURES_DIR.parent.parent),
-            )
-
-            # Should work
-            assert output_file.exists()
-            results: list[WorkerResultDict] = []
-            with output_file.open() as f:
-                for line in f:
-                    if line.strip():
-                        parsed: WorkerResultDict = json.loads(line)
-                        results.append(parsed)
-
-            # Skip test should be skipped
-            skip_results = [r for r in results if r["nodeid"].endswith("::test_pytest_skip")]
-            assert len(skip_results) == 1
-            assert skip_results[0]["outcome"] == "skipped"
-
-            # Should emit deprecation warning with exact message
-            expected_warning = SKIP_DEPRECATION_MSG.format(func_name="test_pytest_skip")
-            assert expected_warning in result.stderr
+        assert len(results) == 5
+        assert {result["nodeid"].split("::", 1)[1]: result["outcome"] for result in results} == {
+            "test_pytest_parametrize[1]": "passed",
+            "test_pytest_parametrize[2]": "passed",
+            "test_pytest_parametrize[3]": "passed",
+            "test_pytest_skip": "skipped",
+            "test_normal": "passed",
+        }
+        assert PARAMETRIZE_DEPRECATION_MSG.format(func_name="test_pytest_parametrize") in result.stderr
+        assert SKIP_DEPRECATION_MSG.format(func_name="test_pytest_skip") in result.stderr
 
 
-class TestPythonFilesConfiguration:
-    """Tests for python_files configuration from pyproject.toml."""
+class TestDiscoveryPatterns:
+    """Tests for the python_files, python_classes and python_functions options."""
 
-    def test_native_runner_respects_custom_python_files(self) -> None:
-        """Native runner uses python_files patterns from pyproject.toml."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            pyproject = tmp_path / "pyproject.toml"
-            pyproject.write_text('[tool.pytest.ini_options]\npython_files = ["check_*.py", "*_spec.py"]\n')
-
-            (tmp_path / "check_validation.py").write_text("def test_one(): assert True\n")
-            (tmp_path / "user_spec.py").write_text("def test_two(): assert True\n")
-            (tmp_path / "test_standard.py").write_text("def test_three(): assert True\n")
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "1"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-
-            assert result.returncode == ExitCodeValues.OK
-            assert "Running 2 test file(s)" in result.stdout
-            assert "2 passed" in result.stdout
-
-    def test_native_runner_uses_defaults_without_config(self) -> None:
-        """Native runner uses default patterns when python_files not configured."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            (tmp_path / "test_example.py").write_text("def test_default(): assert True\n")
-            (tmp_path / "example_test.py").write_text("def test_suffix(): assert True\n")
-            (tmp_path / "check_other.py").write_text("def test_nonstandard(): assert True\n")
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "1"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-
-            assert result.returncode == ExitCodeValues.OK
-            assert "Running 2 test file(s)" in result.stdout
-            assert "check_other.py" not in result.stdout
-
-
-class TestPythonClassesConfiguration:
-    """Tests for python_classes pattern matching with fnmatch."""
-
-    def test_native_runner_respects_custom_python_classes(self) -> None:
-        """Native runner uses python_classes patterns from pyproject.toml."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            pyproject = tmp_path / "pyproject.toml"
-            pyproject.write_text('[tool.pytest.ini_options]\npython_classes = ["Check*", "*Suite"]\n')
-
-            test_file = tmp_path / "test_classes.py"
-            test_file.write_text(
-                "class CheckValidation:\n"
-                "    def test_one(self): assert True\n\n"
-                "class UserSuite:\n"
-                "    def test_two(self): assert True\n\n"
-                "class TestStandard:\n"
-                "    def test_three(self): assert True\n"
-            )
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "1"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-
-            assert result.returncode == ExitCodeValues.OK
-            # Should find CheckValidation and UserSuite, but NOT TestStandard
-            assert "2 passed" in result.stdout
-
-    def test_default_python_classes_pattern(self) -> None:
-        """Default python_classes pattern matches Test* prefix."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            test_file = tmp_path / "test_default.py"
-            test_file.write_text(
-                "class TestValid:\n"
-                "    def test_one(self): assert True\n\n"
-                "class CheckInvalid:\n"
-                "    def test_two(self): assert True\n"
-            )
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "1"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-
-            assert result.returncode == ExitCodeValues.OK
-            # Should only find TestValid with default Test* pattern
-            assert "1 passed" in result.stdout
-
-    def test_fnmatch_glob_patterns(self) -> None:
-        """fnmatch supports full glob patterns including contains matching."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            pyproject = tmp_path / "pyproject.toml"
-            pyproject.write_text('[tool.pytest.ini_options]\npython_classes = ["*Test*"]\n')
-
-            test_file = tmp_path / "test_glob.py"
-            test_file.write_text(
-                "class MyTestCase:\n"
-                "    def test_one(self): assert True\n\n"
-                "class TestStandard:\n"
-                "    def test_two(self): assert True\n\n"
-                "class SuiteTestRunner:\n"
-                "    def test_three(self): assert True\n\n"
-                "class NoMatch:\n"
-                "    def test_four(self): assert True\n"
-            )
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "1"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-
-            assert result.returncode == ExitCodeValues.OK
-            # Should match MyTestCase, TestStandard, SuiteTestRunner but NOT NoMatch
-            assert "3 passed" in result.stdout
-
-
-class TestPythonFunctionsConfiguration:
-    """Tests for python_functions pattern matching with fnmatch."""
-
-    def test_native_runner_respects_custom_python_functions(self) -> None:
-        """Native runner uses python_functions patterns from pyproject.toml."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            pyproject = tmp_path / "pyproject.toml"
-            pyproject.write_text('[tool.pytest.ini_options]\npython_functions = ["check_*", "*_test"]\n')
-
-            test_file = tmp_path / "test_functions.py"
-            test_file.write_text(
-                "def check_validation(): assert True\n\n"
-                "def user_test(): assert True\n\n"
-                "def test_standard(): assert True\n"
-            )
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "1"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-
-            assert result.returncode == ExitCodeValues.OK
-            assert "2 passed" in result.stdout
-
-    def test_default_python_functions_pattern(self) -> None:
-        """Default python_functions pattern matches test* prefix."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            test_file = tmp_path / "test_default.py"
-            test_file.write_text("def test_valid(): assert True\n\ndef check_invalid(): assert True\n")
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "1"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-
-            assert result.returncode == ExitCodeValues.OK
-            assert "1 passed" in result.stdout
-
-    def test_python_functions_in_classes(self) -> None:
-        """python_functions patterns apply to methods in test classes."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            pyproject = tmp_path / "pyproject.toml"
-            pyproject.write_text('[tool.pytest.ini_options]\npython_functions = ["check_*", "verify_*"]\n')
-
-            test_file = tmp_path / "test_class_methods.py"
-            test_file.write_text(
-                "class TestValidation:\n"
-                "    def check_one(self): assert True\n"
-                "    def verify_two(self): assert True\n"
-                "    def test_three(self): assert True\n"
-            )
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "1"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-
-            assert result.returncode == ExitCodeValues.OK
-            assert "2 passed" in result.stdout
+    @rtest.mark.cases(
+        "files,passed",
+        [
+            (
+                {
+                    "test_example.py": (
+                        "def test_default(): assert True\n"
+                        "def check_invalid(): assert False\n"
+                        "class TestValid:\n"
+                        "    def test_one(self): assert True\n"
+                        "class CheckInvalid:\n"
+                        "    def test_two(self): assert False\n"
+                    ),
+                    "example_test.py": "def test_suffix(): assert True\n",
+                    "check_other.py": "def test_nonstandard(): assert False\n",
+                },
+                3,
+            ),
+            (
+                {
+                    "pyproject.toml": '[tool.pytest.ini_options]\npython_files = ["check_*.py", "*_spec.py"]\n',
+                    "check_validation.py": "def test_one(): assert True\n",
+                    "user_spec.py": "def test_two(): assert True\n",
+                    "test_standard.py": "def test_three(): assert False\n",
+                },
+                2,
+            ),
+            (
+                {
+                    "pyproject.toml": '[tool.pytest.ini_options]\npython_classes = ["Check*", "*Suite", "*Spec*"]\n',
+                    "test_classes.py": (
+                        "class CheckValidation:\n"
+                        "    def test_one(self): assert True\n"
+                        "class UserSuite:\n"
+                        "    def test_two(self): assert True\n"
+                        "class UserSpecCase:\n"
+                        "    def test_three(self): assert True\n"
+                        "class TestStandard:\n"
+                        "    def test_four(self): assert False\n"
+                    ),
+                },
+                3,
+            ),
+            (
+                {
+                    "pyproject.toml": '[tool.pytest.ini_options]\npython_functions = ["check_*", "*_test"]\n',
+                    "test_functions.py": (
+                        "def check_validation(): assert True\n"
+                        "def user_test(): assert True\n"
+                        "def test_standard(): assert False\n"
+                        "class TestValidation:\n"
+                        "    def check_one(self): assert True\n"
+                        "    def method_test(self): assert True\n"
+                        "    def test_three(self): assert False\n"
+                    ),
+                },
+                4,
+            ),
+        ],
+        ids=["defaults", "python_files", "python_classes", "python_functions"],
+    )
+    def test_native_runner_selects_matching_definitions(self, files: dict[str, str], passed: int) -> None:
+        """Definitions the patterns must exclude fail when run, so the summary pins the selection."""
+        result = run_project(files, "--runner", "native", "-n", "1")
+        assert result.returncode == ExitCodeValues.OK
+        assert f"PASSED {passed} passed in" in result.stdout
 
 
 class TestSysPathBehavior:
@@ -627,24 +385,18 @@ class TestSysPathBehavior:
 
     def test_sibling_module_imports(self) -> None:
         """Test files can import from sibling modules in the same directory."""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-
-            # Create a helper module (not a test file)
-            helper = tmp_path / "helper_module.py"
-            helper.write_text("def helper_func(): return 42\n")
-
-            # Create a test file that imports from the sibling module
-            test_file = tmp_path / "test_uses_helper.py"
-            test_file.write_text(
-                "from helper_module import helper_func\n\ndef test_import_works():\n    assert helper_func() == 42\n"
-            )
-
-            result = subprocess.run(
-                [sys.executable, "-m", "rtest", "--runner", "native", "-n", "1"],
-                capture_output=True,
-                text=True,
-                cwd=str(tmp_path),
-            )
-            assert result.returncode == ExitCodeValues.OK
-            assert "1 passed" in result.stdout
+        result = run_project(
+            {
+                "helper_module.py": "def helper_func(): return 42\n",
+                "test_uses_helper.py": (
+                    "from helper_module import helper_func\n\n"
+                    "def test_import_works():\n    assert helper_func() == 42\n"
+                ),
+            },
+            "--runner",
+            "native",
+            "-n",
+            "1",
+        )
+        assert result.returncode == ExitCodeValues.OK
+        assert "1 passed" in result.stdout

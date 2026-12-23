@@ -3,19 +3,16 @@
 import re
 
 import rtest
-from rtest.raises import RaisesContext, raises
+from rtest.raises import raises
 
 
 class TestRaisesBasic:
     def test_sets_value_attribute(self) -> None:
         with rtest.raises(ValueError) as ctx:
+            assert ctx.value is None
             raise ValueError("captured")
         assert isinstance(ctx.value, ValueError)
         assert str(ctx.value) == "captured"
-
-    def test_value_is_none_before_exit(self) -> None:
-        ctx = RaisesContext(ValueError)
-        assert ctx.value is None
 
     def test_no_exception_raises_assertion_error(self) -> None:
         with rtest.raises(AssertionError, match="DID NOT RAISE ValueError"):
@@ -67,18 +64,11 @@ class TestRaisesExceptionTypes:
 
 
 class TestRaisesValidation:
-    def test_rejects_non_exception_type(self) -> None:
+    @rtest.mark.cases("invalid", [str, 42, (ValueError, str)], ids=["non_exception", "non_type", "tuple_member"])
+    def test_rejects_invalid_exception_types(self, invalid: object) -> None:
         with rtest.raises(TypeError, match="is not a valid exception type"):
-            raises(str)  # ty: ignore[invalid-argument-type]
-
-    def test_rejects_non_type(self) -> None:
-        with rtest.raises(TypeError, match="is not a valid exception type"):
-            raises(42)  # ty: ignore[invalid-argument-type]
+            raises(invalid)  # ty: ignore[invalid-argument-type]
 
     def test_rejects_empty_tuple(self) -> None:
         with rtest.raises(ValueError, match="must not be empty"):
             raises(())
-
-    def test_rejects_invalid_type_in_tuple(self) -> None:
-        with rtest.raises(TypeError, match="is not a valid exception type"):
-            raises((ValueError, str))  # ty: ignore[invalid-argument-type]
