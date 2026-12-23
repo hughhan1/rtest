@@ -25,7 +25,3 @@ serde_json = "1.0.154"
 shlex = "2.0.1"
 tempfile = "3.27.0"
 toml = "1.1.8"
-walkdir = "2.5.0"
-
-[dev-dependencies]
-indoc = "2.0.8"

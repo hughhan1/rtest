@@ -64,7 +64,7 @@ class TestResult:
     def to_json(self) -> str:
         data = asdict(self)
         data.update(data.pop("status"))
-        return json.dumps(data)
+        return json.dumps(data, ensure_ascii=False)
 
 
 @dataclass(frozen=True)
@@ -323,7 +323,8 @@ def run_tests(
     results.extend(_run_single_test(test_case) for test_case in all_test_cases)
 
     output_file.parent.mkdir(parents=True, exist_ok=True)
-    with output_file.open("w") as f:
+    # File names and output can hold characters that UTF-8 cannot encode, which would make the file unreadable.
+    with output_file.open("w", encoding="utf-8", errors="replace") as f:
         for result in results:
             f.write(result.to_json() + "\n")
 

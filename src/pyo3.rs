@@ -7,33 +7,19 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 use crate::cli::{exit_codes, Args, Runner};
-use crate::collection::error::CollectionError;
-use crate::config::read_pytest_config;
+use crate::collection::nodes::Collection;
+use crate::config::{read_pytest_config, PytestConfig};
 use crate::runner::PytestRunner;
 use crate::scheduler::DistributionMode;
 use crate::{
-    collect_test_files, collect_tests_rust, determine_worker_count, display_collection_results,
-    execute_native, execute_tests, execute_tests_parallel, subproject, NativeRunnerConfig,
-    ParallelExecutionConfig,
+    collect_tests_rust, determine_worker_count, display_collection_results, execute_native,
+    execute_tests, execute_tests_parallel, subproject, NativeRunnerConfig, ParallelExecutionConfig,
 };
 use std::num::NonZeroUsize;
 
 /// Get the current working directory, returning an error message on failure.
 fn get_current_dir() -> Result<PathBuf, String> {
     env::current_dir().map_err(|e| format!("Failed to get current directory: {e}"))
-}
-
-fn handle_collection_error(e: CollectionError) -> ! {
-    match e {
-        CollectionError::FileNotFound(path) => {
-            eprintln!("ERROR: file or directory not found: {}", path.display());
-            std::process::exit(exit_codes::USAGE_ERROR);
-        }
-        e => {
-            eprintln!("FATAL: {e}");
-            std::process::exit(exit_codes::TESTS_FAILED);
-        }
-    }
 }
 
 /// Get the current Python executable path from sys.executable
@@ -71,14 +57,14 @@ fn run_tests(py: Python, pytest_args: Option<Vec<String>>) -> i32 {
         },
     };
 
-    let test_nodes = match collect_and_display(&rootpath, &filtered_args, &mut std::io::sink()) {
-        ControlFlow::Continue(nodes) => nodes,
-        ControlFlow::Break(code) => return code,
-    };
+    let config = read_pytest_config(&rootpath, &filtered_args);
+    let test_nodes =
+        match collect_and_display(&rootpath, &config, &filtered_args, &mut std::io::sink()) {
+            ControlFlow::Continue(collection) => collection.test_nodes,
+            ControlFlow::Break(code) => return code,
+        };
 
-    runner
-        .initial_args
-        .extend(read_pytest_config(&rootpath, &filtered_args).pattern_args);
+    runner.initial_args.extend(config.pattern_args);
     execute_tests(
         &runner.program,
         &runner.initial_args,
@@ -91,40 +77,41 @@ fn run_tests(py: Python, pytest_args: Option<Vec<String>>) -> i32 {
 
 fn collect_and_display(
     rootpath: &std::path::Path,
+    config: &PytestConfig,
     paths: &[String],
     report: &mut dyn std::io::Write,
-) -> ControlFlow<i32, Vec<String>> {
-    let (test_nodes, errors) = match collect_tests_rust(rootpath.to_path_buf(), paths) {
-        Ok((nodes, errors)) => (nodes, errors),
-        Err(e) => handle_collection_error(e),
-    };
+) -> ControlFlow<i32, Collection> {
+    let collection = collect_tests_rust(rootpath, config, paths).unwrap_or_else(|missing| {
+        eprintln!("ERROR: file or directory not found: {}", missing.display());
+        std::process::exit(exit_codes::USAGE_ERROR);
+    });
 
-    display_collection_results(&test_nodes, &errors);
-    if let Err(error) = errors.write_cannot_expand_report(report) {
+    display_collection_results(&collection);
+    if let Err(error) = collection.write_cannot_expand_report(report) {
         eprintln!("ERROR: cannot write cannot-expand report: {error}");
         return ControlFlow::Break(exit_codes::TESTS_FAILED);
     }
 
     // Exit early if there are collection errors
-    if !errors.errors.is_empty() {
+    if !collection.errors.is_empty() {
         return ControlFlow::Break(exit_codes::TESTS_FAILED);
     }
 
-    if test_nodes.is_empty() {
+    if collection.test_nodes.is_empty() {
         println!("No tests found.");
         return ControlFlow::Break(exit_codes::OK);
     }
 
-    ControlFlow::Continue(test_nodes)
+    ControlFlow::Continue(collection)
 }
 
-fn collect_cli_tests(rootpath: &std::path::Path, args: &Args) -> Vec<String> {
+fn collect_cli_tests(rootpath: &std::path::Path, config: &PytestConfig, args: &Args) -> Collection {
     let mut report = args.report_writer().unwrap_or_else(|error| {
         eprintln!("ERROR: cannot open cannot-expand report: {error}");
         std::process::exit(exit_codes::TESTS_FAILED);
     });
-    let test_nodes = match collect_and_display(rootpath, &args.files, &mut report) {
-        ControlFlow::Continue(nodes) => nodes,
+    let collection = match collect_and_display(rootpath, config, &args.files, &mut report) {
+        ControlFlow::Continue(collection) => collection,
         ControlFlow::Break(code) => std::process::exit(code),
     };
 
@@ -133,7 +120,7 @@ fn collect_cli_tests(rootpath: &std::path::Path, args: &Args) -> Vec<String> {
         std::process::exit(exit_codes::OK);
     }
 
-    test_nodes
+    collection
 }
 
 #[pyfunction]
@@ -156,14 +143,11 @@ fn main_cli_with_args(py: Python, argv: Vec<String>) {
     // Get Python executable from sys.executable
     let python_executable = get_python_executable(py);
 
+    let pytest_config = read_pytest_config(&rootpath, &args.files);
+
     match args.runner {
         Runner::Native => {
-            collect_cli_tests(&rootpath, &args);
-
-            // For execution, still use file-based collection (worker handles discovery)
-            let pytest_config = read_pytest_config(&rootpath, &args.files);
-            let test_files =
-                collect_test_files(&rootpath, &args.files, &pytest_config.python_files);
+            let collection = collect_cli_tests(&rootpath, &pytest_config, &args);
             let config = NativeRunnerConfig {
                 python_executable,
                 root_path: rootpath,
@@ -171,22 +155,22 @@ fn main_cli_with_args(py: Python, argv: Vec<String>) {
                 discovery: pytest_config.discovery,
             };
 
-            let exit_code = execute_native(&config, test_files);
+            // Workers discover each module's tests themselves, so they get modules, not node IDs.
+            let exit_code = execute_native(&config, collection.modules);
             std::process::exit(exit_code);
         }
         Runner::Pytest => {
             // Legacy pytest-based runner
             let mut runner = PytestRunner::new(python_executable, &args.env);
 
-            let test_nodes = collect_cli_tests(&rootpath, &args);
-            runner
-                .initial_args
-                .extend(read_pytest_config(&rootpath, &args.files).pattern_args);
+            let collection = collect_cli_tests(&rootpath, &pytest_config, &args);
+            runner.initial_args.extend(pytest_config.pattern_args);
 
             let exit_code =
                 if worker_count == NonZeroUsize::MIN || args.dist == DistributionMode::No {
                     // Group tests by subproject
-                    let test_groups = subproject::group_tests_by_subproject(&rootpath, test_nodes);
+                    let test_groups =
+                        subproject::group_tests_by_subproject(&rootpath, collection.test_nodes);
 
                     let mut overall_exit_code = 0;
 
@@ -215,7 +199,7 @@ fn main_cli_with_args(py: Python, argv: Vec<String>) {
                         rootpath: &rootpath,
                         env_vars: &runner.env_vars,
                     };
-                    execute_tests_parallel(&config, test_nodes)
+                    execute_tests_parallel(&config, collection.test_nodes)
                 };
             std::process::exit(exit_code);
         }

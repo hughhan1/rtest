@@ -29,7 +29,7 @@ impl NamePattern {
     }
 
     /// Match the file name, or the end of the path if the pattern has a separator, the rule for
-    /// `python_files` (pytest's `fnmatch_ex`).
+    /// `python_files` and `norecursedirs` (pytest's `fnmatch_ex`).
     pub fn matches_path(&self, path: &Path) -> bool {
         if self.text.contains(is_separator) {
             let pattern = self.text.replace('/', MAIN_SEPARATOR_STR);
@@ -42,8 +42,8 @@ impl NamePattern {
         }
     }
 
-    /// Match the whole name, the rule for `norecursedirs`.
-    pub fn matches(&self, name: &str) -> bool {
+    /// Match the whole name.
+    fn matches(&self, name: &str) -> bool {
         self.glob
             .as_ref()
             .map_or(self.text == name, |glob| glob.matches(name))

@@ -16,8 +16,6 @@ class TestInheritedCollection(unittest.TestCase):
         with create_test_project({path: textwrap.dedent(source) for path, source in files.items()}) as project_path:
             result = run_collection(project_path / cwd)
         node_ids = [line.replace("\\", "/") for line in extract_test_lines(result.output_lines)]
-        # The order of files depends on the file system. The order inside a file is part of the contract.
-        node_ids.sort(key=lambda node_id: node_id.split("::")[0])
         self.assertEqual(node_ids, expected, result.output)
         return result
 
