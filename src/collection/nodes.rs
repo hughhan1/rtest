@@ -1,84 +1,151 @@
-//! Collection node implementations.
+//! Walks the requested paths and collects the tests in each module.
 
 use super::error::{CollectionError, CollectionResult, CollectionWarning};
-use super::types::{CollectionBranch, CollectionNode};
-use crate::config::{read_pytest_config, PytestConfig};
+use crate::config::PytestConfig;
 use crate::python_discovery::{
     format_cannot_expand_warning,
     pattern::{expand_glob, NamePattern},
     CasesExpansion, DiscoveryCache,
 };
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-/// Root of the collection tree
-#[derive(Debug)]
-pub struct Session {
-    pub rootpath: PathBuf,
-    config: PytestConfig,
+/// Everything found while collecting the requested paths.
+#[derive(Debug, Default)]
+pub struct Collection {
+    pub test_nodes: Vec<String>,
+    /// Test modules in collection order, including those without statically visible tests.
+    pub modules: Vec<PathBuf>,
+    /// Node IDs of the modules or directories that failed, with the reason
+    pub errors: Vec<(String, CollectionError)>,
+    pub warnings: Vec<CollectionWarning>,
 }
 
-impl Session {
-    pub fn new(rootpath: PathBuf, args: &[String]) -> Self {
+/// One collection run below a root directory
+pub(crate) struct Session<'a> {
+    rootpath: &'a Path,
+    config: &'a PytestConfig,
+    discovery: DiscoveryCache,
+    visited: HashSet<PathBuf>,
+    collection: Collection,
+}
+
+impl<'a> Session<'a> {
+    pub(crate) fn new(rootpath: &'a Path, config: &'a PytestConfig) -> Self {
         Self {
-            config: read_pytest_config(&rootpath, args),
             rootpath,
+            config,
+            discovery: DiscoveryCache::default(),
+            visited: HashSet::new(),
+            collection: Collection::default(),
         }
     }
 
-    pub fn perform_collect(&self, args: &[String]) -> CollectionResult<Vec<CollectionNode>> {
-        let paths: Vec<PathBuf> = if !args.is_empty() {
-            let resolved: Vec<PathBuf> = args.iter().map(|arg| self.rootpath.join(arg)).collect();
-            if let Some(missing) = resolved.iter().find(|path| !path.exists()) {
-                return Err(CollectionError::FileNotFound(missing.clone()));
-            }
-            resolved
-        } else {
-            let testpaths = self.expand_testpaths();
-            if testpaths.is_empty() {
-                vec![self.rootpath.clone()]
-            } else {
-                testpaths
-            }
-        };
-
-        Ok(paths
-            .iter()
-            .filter_map(|path| self.collect_path(path))
-            .collect())
-    }
-
-    /// The existing paths that `testpaths` names. Like pytest, callers search the root if there are none.
-    fn expand_testpaths(&self) -> Vec<PathBuf> {
-        self.config
-            .testpaths
-            .iter()
-            .flat_map(|entry| expand_glob(&self.rootpath, entry))
-            .collect()
-    }
-
-    fn collect_path(&self, path: &Path) -> Option<CollectionNode> {
-        if self.should_ignore_path(path) {
-            return None;
+    pub(crate) fn collect(mut self, args: &[String]) -> Result<Collection, PathBuf> {
+        for path in self.initial_paths(args)? {
+            self.collect_path(path);
         }
-        let branch = if path.is_dir() {
-            CollectionBranch::Directory(path.to_path_buf())
-        } else if path.is_file() && self.is_python_file(path) {
-            CollectionBranch::Module(path.to_path_buf())
+        Ok(self.collection)
+    }
+
+    fn initial_paths(&self, args: &[String]) -> Result<Vec<PathBuf>, PathBuf> {
+        if !args.is_empty() {
+            return args
+                .iter()
+                .map(|arg| self.rootpath.join(arg))
+                .map(|path| if path.exists() { Ok(path) } else { Err(path) })
+                .collect();
+        }
+        let testpaths = self.config.testpaths.iter();
+        let mut paths: Vec<_> = testpaths
+            .flat_map(|entry| expand_glob(self.rootpath, entry))
+            .collect();
+        // Like pytest, search the root if no test path exists.
+        if paths.is_empty() {
+            paths.push(self.rootpath.to_path_buf());
+        }
+        Ok(paths)
+    }
+
+    fn collect_path(&mut self, path: PathBuf) {
+        let result = if path.is_dir() {
+            self.collect_directory(&path)
+        } else if path.extension().is_some_and(|extension| extension == "py")
+            && path.is_file()
+            && self.visited.insert(path.clone())
+        {
+            self.collect_module(&path)
         } else {
-            return None;
+            return;
         };
-        Some(CollectionNode::Branch(branch))
+        if let Err(error) = result {
+            self.collection.errors.push((self.nodeid(&path), error));
+        }
     }
 
-    fn should_ignore_path(&self, path: &Path) -> bool {
-        path.file_name() == Some(OsStr::new("__pycache__"))
-            || path.is_dir() && matches_any(&self.config.norecursedirs, path)
+    /// Whether the configured patterns let collection enter this directory or module.
+    fn is_selected(&self, path: &Path) -> bool {
+        if path.is_dir() {
+            path.file_name() != Some(OsStr::new("__pycache__"))
+                && !matches_any(&self.config.norecursedirs, path)
+        } else {
+            matches_any(&self.config.python_files, path)
+        }
     }
 
-    fn is_python_file(&self, path: &Path) -> bool {
-        path.extension().is_some_and(|extension| extension == "py")
-            && matches_any(&self.config.python_files, path)
+    /// Visit entries in name order, as pytest 8 and later do.
+    fn collect_directory(&mut self, directory: &Path) -> CollectionResult<()> {
+        let mut entries = Vec::new();
+        for entry in skip_denied(std::fs::read_dir(directory))?
+            .into_iter()
+            .flatten()
+        {
+            entries.extend(skip_denied(entry)?.map(|entry| entry.path()));
+        }
+        entries.sort();
+        for path in entries {
+            if self.is_selected(&path) {
+                self.collect_path(path);
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_module(&mut self, path: &Path) -> CollectionResult<()> {
+        let source = std::fs::read_to_string(path)?;
+        let (tests, warnings) =
+            self.discovery
+                .discover_tests(path, &source, &self.config.discovery, self.rootpath)?;
+        self.collection.warnings.extend(warnings);
+        // A file named on the command line, such as a conftest.py, may not be a test module.
+        if !tests.is_empty() || matches_any(&self.config.python_files, path) {
+            self.collection.modules.push(path.to_path_buf());
+        }
+
+        let module_nodeid = self.nodeid(path);
+        for test in tests {
+            if let CasesExpansion::CannotExpand(reason) = &test.cases_expansion {
+                let nodeid = test.base_nodeid(&module_nodeid);
+                self.collection.warnings.push(CollectionWarning {
+                    file_path: path.to_string_lossy().into_owned(),
+                    line: 0,
+                    message: format_cannot_expand_warning(&nodeid, reason),
+                    cannot_expand_nodeid: Some(nodeid),
+                });
+            }
+            self.collection
+                .test_nodes
+                .extend(test.nodeids(&module_nodeid));
+        }
+        Ok(())
+    }
+
+    fn nodeid(&self, path: &Path) -> String {
+        path.strip_prefix(self.rootpath)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -86,115 +153,10 @@ fn matches_any(patterns: &[NamePattern], path: &Path) -> bool {
     patterns.iter().any(|pattern| pattern.matches_path(path))
 }
 
-impl CollectionBranch {
-    fn path(&self) -> &Path {
-        match self {
-            Self::Directory(path) | Self::Module(path) => path,
-        }
-    }
-
-    pub(crate) fn nodeid(&self, session: &Session) -> String {
-        let path = self.path();
-        path.strip_prefix(&session.rootpath)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned()
-    }
-
-    pub(crate) fn collect(
-        &self,
-        session: &Session,
-        discovery: &mut DiscoveryCache,
-    ) -> CollectionResult<(Vec<CollectionNode>, Vec<CollectionWarning>)> {
-        match self {
-            Self::Directory(path) => Self::collect_directory(path, session),
-            Self::Module(path) => self.collect_module(path, session, discovery),
-        }
-    }
-
-    fn collect_directory(
-        path: &Path,
-        session: &Session,
-    ) -> CollectionResult<(Vec<CollectionNode>, Vec<CollectionWarning>)> {
-        let read_dir_result = std::fs::read_dir(path);
-        let dir_entries = match read_dir_result {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-                return Ok((vec![], vec![]));
-            }
-            Err(err) => return Err(err.into()),
-        };
-
-        // Process entries, filtering out unnecessary Vec allocations
-        let mut items = Vec::new();
-
-        for entry_result in dir_entries {
-            let entry = match entry_result {
-                Ok(entry) => entry,
-                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => continue,
-                Err(err) => return Err(err.into()),
-            };
-
-            items.extend(session.collect_path(&entry.path()));
-        }
-
-        Ok((items, vec![]))
-    }
-
-    fn collect_module(
-        &self,
-        path: &Path,
-        session: &Session,
-        discovery: &mut DiscoveryCache,
-    ) -> CollectionResult<(Vec<CollectionNode>, Vec<CollectionWarning>)> {
-        let nodeid = self.nodeid(session);
-        // Read the Python file
-        let source = std::fs::read_to_string(path)?;
-
-        // Use the session's root path for module resolution
-        let root_path = &session.rootpath;
-
-        let (tests, discovery_warnings) =
-            discovery.discover_tests(path, &source, &session.config.discovery, root_path)?;
-
-        let mut all_warnings: Vec<CollectionWarning> = discovery_warnings;
-
-        let nodes: Vec<CollectionNode> = tests
-            .into_iter()
-            .flat_map(|test| {
-                if let CasesExpansion::CannotExpand(reason) = &test.cases_expansion {
-                    let nodeid = test.base_nodeid(&nodeid);
-                    let warning_str = format_cannot_expand_warning(&nodeid, reason);
-                    all_warnings.push(CollectionWarning {
-                        file_path: path.to_string_lossy().into_owned(),
-                        line: 0,
-                        message: warning_str,
-                        cannot_expand_nodeid: Some(nodeid),
-                    });
-                }
-                test.nodeids(&nodeid)
-            })
-            .map(CollectionNode::Test)
-            .collect();
-
-        Ok((nodes, all_warnings))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_perform_collect_explicit_nonexistent_path_returns_error() {
-        let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
-        let root = temp_dir.path().canonicalize().expect("canonicalize");
-
-        let args = ["nonexistent.py".to_string()];
-        let session = Session::new(root, &args);
-
-        // Explicit args with non-existent path should return Err (FileNotFound)
-        let result = session.perform_collect(&args);
-        assert!(matches!(result, Err(CollectionError::FileNotFound(_))));
+/// Treat entries we may not read as absent; other I/O errors fail the directory.
+fn skip_denied<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match result {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(None),
+        result => result.map(Some),
     }
 }

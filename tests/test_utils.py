@@ -49,7 +49,8 @@ def run_rtest(args: list[str], cwd: str | None = None, env: dict[str, str] | Non
     result = subprocess.run(
         [rtest_cmd] + args,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         cwd=cwd,
         env=env,
     )

@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use tempfile::TempDir;
-use walkdir::WalkDir;
 
 #[derive(Debug, Deserialize)]
 struct TestResult {
@@ -215,11 +214,6 @@ fn run_worker(
 }
 
 pub fn execute_native(config: &NativeRunnerConfig, test_files: Vec<PathBuf>) -> i32 {
-    if test_files.is_empty() {
-        println!("No test files to run.");
-        return 0;
-    }
-
     let num_workers = config.num_workers;
     println!(
         "Running {} test file(s) with {} worker(s)",
@@ -265,50 +259,6 @@ pub fn execute_native(config: &NativeRunnerConfig, test_files: Vec<PathBuf>) -> 
     // TempDir is automatically cleaned up when dropped
 
     i32::from(aggregated.has_failures())
-}
-
-fn is_hidden_or_ignored(name: &str) -> bool {
-    name.starts_with('.') || name == "__pycache__"
-}
-
-/// Check if a file matches any of the python_files patterns
-fn is_test_file(path: &Path, patterns: &[NamePattern]) -> bool {
-    if path.extension().is_none_or(|ext| ext != "py") {
-        return false;
-    }
-
-    patterns.iter().any(|pattern| pattern.matches_path(path))
-}
-
-pub fn collect_test_files(root: &Path, paths: &[String], patterns: &[NamePattern]) -> Vec<PathBuf> {
-    let search_paths = if paths.is_empty() {
-        vec![root.to_path_buf()]
-    } else {
-        paths.iter().map(|path| root.join(path)).collect()
-    };
-
-    let mut test_files: Vec<PathBuf> = search_paths
-        .into_iter()
-        .flat_map(|path| {
-            // Explicit files include hidden names and symlinks; directory walks do not.
-            let explicit_file = !paths.is_empty() && path.is_file();
-            WalkDir::new(path)
-                .follow_links(explicit_file)
-                .into_iter()
-                .filter_entry(move |entry| {
-                    explicit_file
-                        || entry
-                            .file_name()
-                            .to_str()
-                            .is_some_and(|name| !is_hidden_or_ignored(name))
-                })
-                .filter_map(Result::ok)
-                .filter(|entry| entry.file_type().is_file() && is_test_file(entry.path(), patterns))
-                .map(|entry| entry.into_path())
-        })
-        .collect();
-    test_files.sort();
-    test_files
 }
 
 #[cfg(test)]

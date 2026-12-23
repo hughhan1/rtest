@@ -93,6 +93,13 @@ class TestCollectionIntegration(unittest.TestCase):
             actual = [node.replace("\\", "/") for node in extract_test_lines(result.output_lines)]
             assert sorted(actual) == sorted(expected_patterns)
 
+    def test_collection_visits_directory_entries_in_name_order(self) -> None:
+        names = ["test_zeta.py", "test_alpha.py", "test_mid.py", "test_beta.py", "test_omega.py", "test_gamma.py"]
+        with create_test_project({name: "def test_one(): pass\n" for name in names}) as project_path:
+            result = run_collection(project_path)
+
+            self.assertEqual(extract_test_lines(result.output_lines), [f"{name}::test_one" for name in sorted(names)])
+
     def test_collection_with_no_tests(self) -> None:
         """Test collection with no test files."""
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -112,15 +119,21 @@ class TestCollectionIntegration(unittest.TestCase):
             assert run_tests([str(project_path)]) == ExitCodeValues.OK
 
     def test_collection_with_syntax_errors(self) -> None:
-        """Test collection handles malformed Python files gracefully."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            project_path = Path(temp_dir)
+        """Every malformed file is reported and the valid files are still collected."""
+        malformed = {
+            "test_assert_empty.py": "assert",
+            "test_if_missing.py": "if : ...\n    pass",
+            "test_while_missing.py": "while : ...\n    pass",
+        }
+        with create_test_project({**malformed, "test_valid.py": "def test_valid(): pass\n"}) as project_path:
+            result = run_collection(project_path)
 
-            # Create a Python file with syntax errors
-            malformed_content = """def test_function():
-    if True  # Missing colon
-        pass"""
-            (project_path / "test_malformed.py").write_text(malformed_content)
+            self.assertEqual(result.returncode, ExitCodeValues.TESTS_FAILED)
+            self.assertEqual(extract_test_lines(result.output_lines), ["test_valid.py::test_valid"])
+            self.assertIn("collected 1 item / 3 errors", result.output)
+            self.assertEqual(result.output.count("Failed to parse"), 3)
+            for name in malformed:
+                self.assertIn(f"ERROR collecting {name}", result.output)
 
             assert run_tests([str(project_path)]) == ExitCodeValues.TESTS_FAILED
 
