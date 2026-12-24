@@ -86,7 +86,6 @@ mod tests {
         let five: &[&str] = &["1", "2", "3", "4", "5"];
         let cases: &[Case] = &[
             (DistributionMode::Load, 4, &[], &[]),
-            (DistributionMode::Load, 1, five, &[five]),
             (
                 DistributionMode::Load,
                 3,

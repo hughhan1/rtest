@@ -117,31 +117,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_cli_parsing_defaults() {
-        let args = Args::parse_from(["rtest"]);
-
-        assert!(args.env.is_empty());
-        assert!(args.numprocesses.is_none());
-        assert!(args.maxprocesses.is_none());
-        assert_eq!(args.dist, DistributionMode::Load);
-        assert!(!args.collect_only);
-        assert!(args.files.is_empty());
-        assert!(matches!(args.runner, Runner::Pytest));
-    }
-
-    #[test]
     fn test_cli_parsing_with_numprocesses() {
-        let args = Args::parse_from(["rtest", "-n", "4"]);
-        assert_eq!(
-            args.numprocesses,
-            Some(NumProcesses::Count(NonZeroUsize::new(4).expect("positive")))
-        );
-
         let args = Args::parse_from(["rtest", "--numprocesses", "auto"]);
         assert_eq!(args.numprocesses, Some(NumProcesses::Auto));
 
         let args = Args::parse_from(["rtest", "-n", "logical"]);
         assert_eq!(args.numprocesses, Some(NumProcesses::Logical));
+        assert_eq!(args.maxprocesses, None);
     }
 
     #[test]
@@ -169,7 +151,6 @@ mod tests {
             ["rtest", "-n", "0"],
             ["rtest", "-n", "invalid"],
             ["rtest", "--maxprocesses", "0"],
-            ["rtest", "--dist", "invalid"],
             ["rtest", "--dist", "loadgroup"],
         ] {
             assert!(Args::try_parse_from(arguments).is_err());

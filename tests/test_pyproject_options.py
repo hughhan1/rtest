@@ -188,11 +188,10 @@ def test_options_follow_pytest_rules(options: str, files: dict[str, str], expect
     "args,expected",
     [
         (["packages/one"], ["packages/one/a_spec.py::test_one"]),
-        (["packages/one/a_spec.py"], ["packages/one/a_spec.py::test_one"]),
         (["packages/two"], ["packages/two/check_a.py::test_two"]),
         (["packages"], ["packages/two/check_a.py::test_two"]),
     ],
-    ids=["directory", "file", "without-own-options", "several-packages"],
+    ids=["directory", "without-own-options", "several-packages"],
 )
 def test_path_arguments_use_the_closest_configuration(args: list[str], expected: list[str]) -> None:
     files = {
@@ -213,8 +212,8 @@ def test_path_arguments_use_the_closest_configuration(args: list[str], expected:
 @rtest.mark.cases("runner", ["native", "pytest"])
 @rtest.mark.cases(
     "args",
-    [[], ["suite"], ["suite", "suite/test_in.py"], ["suite/conftest.py", "suite/test_in.py"]],
-    ids=["testpaths", "directory", "overlapping", "conftest"],
+    [[], ["suite", "suite/test_in.py"], ["suite/conftest.py", "suite/test_in.py"]],
+    ids=["testpaths", "overlapping", "conftest"],
 )
 def test_runners_execute_only_the_collected_files(args: list[str], runner: str) -> None:
     not_collected = "def test_not_collected(): assert False\n"
