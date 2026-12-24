@@ -105,12 +105,16 @@ class TestInheritedCollection(unittest.TestCase):
             "test_child.py": """
                 from pkg import Shared
 
-                class TestChild(Shared):
+                class Local:
+                    def test_local(self):
+                        pass
+
+                class TestChild(Local, Shared):
                     pass
             """,
         }
 
-        self.assert_collected(files, ["test_child.py::TestChild::test_shared"])
+        self.assert_collected(files, ["test_child.py::TestChild::test_shared", "test_child.py::TestChild::test_local"])
 
     def test_unreadable_base_module_keeps_the_tests_of_its_subclasses(self) -> None:
         files = {
@@ -233,6 +237,7 @@ class TestInheritedCollection(unittest.TestCase):
                     test_annotated: object = None
                     test_list = []
                     test_kept = Base.test_kept
+                    test_marked: object
 
                     def test_own(self, test_fixture):
                         pass

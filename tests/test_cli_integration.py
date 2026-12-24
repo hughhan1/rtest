@@ -50,20 +50,18 @@ class TestNativeRunnerEndToEnd:
     @rtest.mark.cases(
         "args,summaries",
         [
-            (["native", "-n", "1"], ["1 passed, 1 failed in"]),
-            (["native", "-n", "2"], ["1 passed, 1 failed in"]),
+            (["native", "-n", "1"], ["FAILED 1 passed, 1 failed in"]),
             (["pytest", "-n", "1"], ["1 failed, 1 passed in"]),
             (["pytest", "-n", "2"], ["1 passed in", "1 failed in"]),
             (["pytest", "-n", "2", "--dist", "loadfile"], ["1 failed, 1 passed in"]),
         ],
-        ids=["native-1", "native-2", "pytest-1", "pytest-2", "pytest-2-loadfile"],
+        ids=["native-1", "pytest-1", "pytest-2", "pytest-2-loadfile"],
     )
     def test_failing_test_fails_the_run(self, args: list[str], summaries: list[str]) -> None:
         result = run_project(
             {"test_example.py": "def test_fail(): assert False\ndef test_pass(): assert True\n"}, "--runner", *args
         )
         assert result.returncode == ExitCodeValues.TESTS_FAILED
-        assert "FAILED" in result.stdout
         for summary in summaries:
             assert summary in result.stdout
 

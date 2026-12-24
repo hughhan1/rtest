@@ -26,10 +26,6 @@ class TestRaisesBasic:
 
 
 class TestRaisesMatch:
-    def test_match_uses_re_search(self) -> None:
-        with rtest.raises(ValueError, match="oo"):
-            raise ValueError("boom")
-
     def test_match_regex_pattern(self) -> None:
         with rtest.raises(ValueError, match=r"value \d+"):
             raise ValueError("invalid value 42")

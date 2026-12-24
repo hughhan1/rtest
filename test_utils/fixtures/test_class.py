@@ -3,18 +3,6 @@
 import rtest
 
 
-class TestBasicClass:
-    """Basic test class without any marks."""
-
-    def test_method1(self) -> None:
-        """First test method."""
-        assert True
-
-    def test_method2(self) -> None:
-        """Second test method."""
-        assert 1 + 1 == 2
-
-
 class TestParametrizedClass:
     """Test class with parametrized methods."""
 

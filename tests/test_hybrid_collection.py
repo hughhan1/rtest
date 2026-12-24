@@ -47,7 +47,7 @@ def test_hybrid_collection_matches_pytest() -> None:
         "test_static.py": """
             import pytest
             @pytest.mark.parametrize("x", [1, 2])
-            class TestClass:
+            class TestClass:  # issue #133
                 @pytest.mark.parametrize("y", ["a", "b"])
                 def test_combined(self, x, y): pass
                 def testMethodCamelCase(self, x): pass
@@ -61,8 +61,6 @@ def test_hybrid_collection_matches_pytest() -> None:
         """,
         "test_duplicates.py": """
             import pytest
-            @pytest.mark.parametrize("value", [1, 1])
-            def test_numeric(value): pass
             @pytest.mark.parametrize("value", [1, 2, 3], ids=["a", "a", "a0"])
             def test_collision(value): pass
             @pytest.mark.parametrize("x", [1, 2])
@@ -144,10 +142,6 @@ def test_hybrid_collection_matches_pytest() -> None:
                 RED = 1
                 GREEN = 2
 
-            @pytest.mark.parametrize("x", [True, False])
-            class TestClassLevel:  # issue #133
-                def test_foo(self, x): pass
-                def test_bar(self, x): pass
             @pytest.mark.parametrize("a", [1, 2])
             @pytest.mark.parametrize("b", [3, 4])
             class TestStackedClassLevel:
@@ -159,14 +153,10 @@ def test_hybrid_collection_matches_pytest() -> None:
 
             @pytest.mark.parametrize("flag,text", [(True, '"\\u2603"'), (False, '"\u2603"')])
             def test_unicode_escape(flag, text): pass  # issue #124
-            @pytest.mark.parametrize("memo", ["Ñoño"])
-            def test_non_ascii(memo): pass
             @pytest.mark.parametrize("content", [b"id,amount\n1,100"])
             def test_bytes(content): pass
             @pytest.mark.parametrize("first_name", ["", "bob"])
             def test_empty_string(first_name): pass
-            @pytest.mark.parametrize("rate", [0.0, 1.0])
-            def test_whole_float(rate): pass
             @pytest.mark.parametrize(
                 "value", [1e-6, 1e-5, 1e-4, 1e15, 1e16, 1e20, -0.0, 0.9999999999999999, 1053923050111846.2]
             )

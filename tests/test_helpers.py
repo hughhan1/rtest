@@ -77,17 +77,6 @@ def assert_tests_found(output_lines: list[str], expected_tests: list[str]) -> No
         assert any(test in line for line in output_lines), f"Should find test: {test}"
 
 
-def assert_patterns_not_found(output: str, patterns: list[str]) -> None:
-    """Assert that specified patterns are not found in the output.
-
-    Args:
-        output: Full output string from test collection
-        patterns: List of patterns that should not be found
-    """
-    for pattern in patterns:
-        assert pattern not in output, f"Should not find: {pattern}"
-
-
 def extract_test_lines(output_lines: list[str]) -> list[str]:
     """Extract and clean test lines from output.
 

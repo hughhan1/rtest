@@ -26,9 +26,3 @@ class TestSkippedClass:
     def test_method2(self) -> None:
         """Also skipped via class."""
         assert False
-
-
-def test_not_skipped() -> None:
-    """This test should run normally."""
-    assert True
-

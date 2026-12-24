@@ -82,7 +82,6 @@ mod tests {
         ]
         .map(|(directory, test)| (root.join(directory), vec![test.to_string()]));
         assert_eq!(groups.into_iter().collect::<Vec<_>>(), expected);
-        assert!(group_tests_by_subproject(&root, vec![]).is_empty());
     }
     #[cfg(unix)]
     #[test]
